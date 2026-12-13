@@ -9,7 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - GitHub Actions CI workflow covering frontend typecheck/tests/build, cross-platform Go tests, and Windows amd64 binary compilation.
 - GitHub Actions release workflow for building `nanoclick-go.exe`, packaging the portable zip with `portable.flag`, and generating `SHA256SUMS.txt`.
-- Repository metadata and contributor docs: `.gitignore`, `.gitattributes`, `.editorconfig`, `CONTRIBUTING.md`, `SECURITY.md`, Dependabot config, and GitHub issue/PR templates.
+- Repository metadata and contributor docs: `.gitignore`, `.gitattributes`, `.editorconfig`, `CONTRIBUTING.md`, `SECURITY.md`, and GitHub issue/PR templates.
 
 ## [1.5.0] - 2026-12-13
 
