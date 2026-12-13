@@ -21,7 +21,7 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: oven-sh/setup-bun@v2
 
@@ -38,7 +38,7 @@ jobs:
         run: bun run build
 
       - name: Upload frontend dist
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: frontend-dist
           path: frontend/dist
@@ -53,44 +53,45 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
       - name: Download frontend dist
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: frontend-dist
           path: frontend/dist
 
-      - name: Go vet
-        run: go vet ./...
-
-      - name: Go test (Linux with race detector)
+      - name: Go vet & test (Linux internal packages with race detector)
         if: runner.os == 'Linux'
-        run: go test -race ./...
+        run: |
+          go vet ./internal/...
+          go test -race ./internal/...
 
-      - name: Go test (Windows)
+      - name: Go vet & test (Windows full module)
         if: runner.os == 'Windows'
         env:
           CGO_ENABLED: '0'
-        run: go test ./...
+        run: |
+          go vet ./...
+          go test ./...
 
   build-windows:
     name: Build Windows binary
     needs: [frontend, go-test]
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
       - name: Download frontend dist
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: frontend-dist
           path: frontend/dist
@@ -106,7 +107,7 @@ jobs:
           go build -trimpath -ldflags="-s -w -H windowsgui" -o dist/nanoclick-go.exe .
 
       - name: Upload Windows binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nanoclick-go-windows-amd64
           path: dist/nanoclick-go.exe
