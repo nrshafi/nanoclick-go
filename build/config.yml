@@ -1,0 +1,50 @@
+version: '3'
+
+info:
+  companyName: NanoClick Go Contributors
+  productName: NanoClick Go
+  productIdentifier: dev.nanoclick.go
+  description: Native Windows auto clicker and visual macro editor built with Go and Wails v3
+  copyright: Copyright (c) 2026 NanoClick Go Contributors
+  comments: MIT Licensed
+  version: 1.5.0
+
+dev_mode:
+  root_path: .
+  log_level: warn
+  debounce: 1000
+  ignore:
+    dir:
+      - .git
+      - node_modules
+      - frontend/node_modules
+      - frontend/dist
+      - bin
+      - dist
+    file:
+      - .DS_Store
+      - .gitignore
+      - .gitkeep
+      - portable.flag
+    watched_extension:
+      - '*.go'
+    git_ignore: true
+  executes:
+    - cmd: wails3 generate bindings -clean=true -ts
+      type: once
+    - cmd: go build -gcflags=all="-N -l" -o bin/nanoclick-go.exe .
+      type: blocking
+    - cmd: bin/nanoclick-go.exe
+      type: primary
+    - cmd: bun run dev -- --port 9245 --strictPort
+      dir: frontend
+      type: background
+
+windows:
+  icon: assets/appicon.png
+  webview2:
+    strategy: download
+    download_url: https://go.microsoft.com/fwlink/p/?LinkId=2124703
+  manifest:
+    dpi_awareness: permonitorv2
+    execution_level: asInvoker

@@ -1,0 +1,62 @@
+name: Bug report
+description: Report a crash, stuck input, timing issue, or UI bug
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please include your Windows build and whether NanoClick Go or the target app was running as Administrator.
+
+  - type: input
+    id: version
+    attributes:
+      label: NanoClick Go version
+      placeholder: "v1.5.0 or commit hash"
+    validations:
+      required: true
+
+  - type: input
+    id: windows_version
+    attributes:
+      label: Windows version and display scaling
+      placeholder: "Windows 11 24H2 (100% primary, 150% secondary)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: elevation
+    attributes:
+      label: Elevation / UIPI context
+      options:
+        - Both NanoClick Go and target app run standard (unelevated)
+        - Target app runs as Administrator, NanoClick Go runs standard
+        - Both run as Administrator
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Set click mode to ...
+        2. Press F6 ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+      placeholder: What you expected to happen and what actually happened.
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional context
+      description: Target app/game name, portable mode status, screenshots, or error output.

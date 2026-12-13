@@ -1,0 +1,83 @@
+version: '3'
+
+vars:
+  APP_NAME: nanoclick-go
+  BIN_DIR: bin
+  FRONTEND_DIR: frontend
+  VITE_PORT: 9245
+  VERSION:
+    sh: git describe --tags --always --dirty 2>/dev/null || echo "1.5.0-dev"
+
+tasks:
+  dev:
+    desc: Run NanoClick Go in Wails v3 hot-reload development mode
+    cmds:
+      - wails3 dev -config ./build/config.yml -port {{.VITE_PORT}}
+
+  bindings:
+    desc: Generate TypeScript bindings from Go services using Wails v3
+    cmds:
+      - wails3 generate bindings -clean=true -ts
+
+  frontend:install:
+    desc: Install frontend dependencies (prefers Bun, falls back to npm)
+    dir: '{{.FRONTEND_DIR}}'
+    cmds:
+      - |
+        {{if eq OS "windows"}}
+        powershell -NoProfile -Command "if (Get-Command bun -ErrorAction SilentlyContinue) { bun install --frozen-lockfile } else { npm ci }"
+        {{else}}
+        if command -v bun >/dev/null 2>&1; then bun install --frozen-lockfile; else npm ci; fi
+        {{end}}
+
+  frontend:build:
+    desc: Build the frontend bundle into frontend/dist
+    dir: '{{.FRONTEND_DIR}}'
+    cmds:
+      - |
+        {{if eq OS "windows"}}
+        powershell -NoProfile -Command "if (Get-Command bun -ErrorAction SilentlyContinue) { bun run build } else { npm run build }"
+        {{else}}
+        if command -v bun >/dev/null 2>&1; then bun run build; else npm run build; fi
+        {{end}}
+
+  build:
+    desc: Build frontend and compile NanoClick Go with Wails v3
+    deps:
+      - frontend:build
+    cmds:
+      - wails3 build
+
+  build:windows:
+    desc: Build Windows 64-bit production binary (nanoclick-go.exe)
+    deps:
+      - frontend:build
+    env:
+      GOOS: windows
+      GOARCH: amd64
+      CGO_ENABLED: '0'
+    cmds:
+      - '{{if eq OS "windows"}}powershell -NoProfile -Command "New-Item -ItemType Directory -Force -Path {{.BIN_DIR}} | Out-Null"{{else}}mkdir -p {{.BIN_DIR}}{{end}}'
+      - wails3 build -o {{.BIN_DIR}}/{{.APP_NAME}}.exe
+
+  test:
+    desc: Run Go unit tests, go vet, and frontend typecheck/tests
+    cmds:
+      - go test ./...
+      - go vet ./...
+      - |
+        {{if eq OS "windows"}}
+        powershell -NoProfile -Command "Push-Location {{.FRONTEND_DIR}}; try { if (Get-Command bun -ErrorAction SilentlyContinue) { bunx tsc --noEmit; bun test } else { npx tsc --noEmit; npm test } } finally { Pop-Location }"
+        {{else}}
+        cd {{.FRONTEND_DIR}} && if command -v bun >/dev/null 2>&1; then bunx tsc --noEmit && bun test; else npx tsc --noEmit && npm test; fi
+        {{end}}
+
+  clean:
+    desc: Remove build artifacts and frontend dist output
+    cmds:
+      - |
+        {{if eq OS "windows"}}
+        powershell -NoProfile -Command "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue bin, build/bin, dist, frontend/dist"
+        {{else}}
+        rm -rf bin build/bin dist frontend/dist
+        {{end}}

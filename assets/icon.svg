@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <!-- Dark slate rounded square base -->
+  <rect x="12" y="12" width="232" height="232" rx="52" fill="#0F172A"/>
+  <rect x="14" y="14" width="228" height="228" rx="50" stroke="#1E293B" stroke-width="4"/>
+
+  <!-- Outer precision click ring -->
+  <circle cx="128" cy="128" r="68" stroke="#3B82F6" stroke-width="10"/>
+
+  <!-- Cardinal reticle ticks -->
+  <line x1="128" y1="36" x2="128" y2="74" stroke="#3B82F6" stroke-width="10" stroke-linecap="round"/>
+  <line x1="128" y1="182" x2="128" y2="220" stroke="#3B82F6" stroke-width="10" stroke-linecap="round"/>
+  <line x1="36" y1="128" x2="74" y2="128" stroke="#3B82F6" stroke-width="10" stroke-linecap="round"/>
+  <line x1="182" y1="128" x2="220" y2="128" stroke="#3B82F6" stroke-width="10" stroke-linecap="round"/>
+
+  <!-- Inner precision target ring -->
+  <circle cx="128" cy="128" r="30" stroke="#F8FAFC" stroke-width="6" stroke-opacity="0.9"/>
+
+  <!-- Center precision click point -->
+  <circle cx="128" cy="128" r="10" fill="#F8FAFC"/>
+</svg>
