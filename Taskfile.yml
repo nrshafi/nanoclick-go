@@ -58,7 +58,7 @@ tasks:
       CGO_ENABLED: '0'
     cmds:
       - '{{if eq OS "windows"}}powershell -NoProfile -Command "New-Item -ItemType Directory -Force -Path {{.BIN_DIR}} | Out-Null"{{else}}mkdir -p {{.BIN_DIR}}{{end}}'
-      - wails3 build -o {{.BIN_DIR}}/{{.APP_NAME}}.exe
+      - go build -tags production -trimpath -ldflags="-s -w -H windowsgui" -o {{.BIN_DIR}}/{{.APP_NAME}}.exe .
 
   test:
     desc: Run Go unit tests, go vet, and frontend typecheck/tests

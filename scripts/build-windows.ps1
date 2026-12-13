@@ -119,9 +119,11 @@ try {
     Write-Step 'Checking toolchain prerequisites'
     Assert-GoVersion -MinMajor 1 -MinMinor 26
     $frontendTool = Resolve-FrontendTool
-    Assert-Command -Name 'wails3' -InstallHint 'Install with: go install github.com/wailsapp/wails/v3/cmd/wails3@latest'
-    $wailsVer = (& wails3 version)
-    Write-Host "Wails CLI: $wailsVer" -ForegroundColor Green
+    if ($Bindings) {
+        Assert-Command -Name 'wails3' -InstallHint 'Install with: go install github.com/wailsapp/wails/v3/cmd/wails3@latest'
+        $wailsVer = (& wails3 version)
+        Write-Host "Wails CLI: $wailsVer" -ForegroundColor Green
+    }
 
     if ($Bindings) {
         Write-Step 'Generating Wails v3 TypeScript bindings'
@@ -164,7 +166,7 @@ try {
     $env:GOARCH = 'amd64'
     $env:CGO_ENABLED = '0'
 
-    Invoke-Checked -FilePath 'wails3' -Arguments @('build', '-o', $exePath)
+    Invoke-Checked -FilePath 'go' -Arguments @('build', '-tags', 'production', '-trimpath', '-ldflags=-s -w -H windowsgui', '-o', $exePath, '.')
 
     if (-not (Test-Path -LiteralPath $exePath)) {
         $fallbackBin = Join-Path $RepoRoot 'bin\nanoclick-go.exe'
