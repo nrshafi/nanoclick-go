@@ -6,21 +6,26 @@ NanoClick Go is a native Windows 10/11 auto clicker and visual macro editor buil
 
 ### Precision Click Engine
 - **Click modes:** Single, Double, Hold, Butterfly, and Drag from 0.1 to 160 CPS.
+- **Live mid-run tuning:** Adjust CPS, jitter, speed hotkeys (`Ctrl + =` / `Ctrl + -`), or switch presets from the top command bar while the engine is running—changes apply immediately without restarting.
+- **Built-in Click Test Pad:** Test your CPS, jitter, and click intervals right inside the Clicker view with live 1-second CPS and min/avg/max interval metrics.
 - **Humanized timing:** Micro-jitter and a gradual fatigue curve run on a dedicated worker goroutine so click intervals feel natural without slowing down foreground games or apps.
-- **Flexible targeting:** Follow the live cursor or lock clicks to fixed screen coordinates, and switch between CPS and millisecond intervals on the fly.
-- **Single cursor owner:** A click loop and a macro playback cannot inject input at the same time. Starting a second owner is rejected immediately with a clear reason.
+- **Multi-monitor coordinate & pixel picker:** Follow the live cursor or interactively pick fixed coordinates and pixel colors across full mixed-DPI virtual desktops (`Ctrl + P`, click to confirm, `Esc` or right-click to cancel).
+- **Single cursor owner:** A click loop and a macro playback cannot inject input at the same time. Starting a second owner is rejected immediately with a clear toast and one-click stop-and-retry recovery.
 
 ### Visual Macro Editor
 - **Record or compose:** Record mouse and keyboard input in real time, or assemble steps block by block in the visual editor.
+- **Press-to-capture key pills:** Bind keyboard steps by pressing keys directly instead of looking up numeric Win32 virtual-key codes.
+- **Dirty-state safety:** Unsaved macro edits are flagged clearly, guarded when switching macros, and auto-saved before Play or Step so playback never runs stale steps.
 - **Drag compression:** Raw pointer swipes are simplified into compact paths so recorded drags stay clean and editable.
 - **Control flow:** Support for `Repeat` loops, pixel-color `If/Else` branches, variables, nested macro calls, and instant hotkey profile switching.
 
 ### Safety Guards and Background Daemon
+- **Zero-footgun GUI lock (`GUILockMS`):** Starting from the UI arms with a brief grace countdown and own-window guard so Follow Cursor mode never accidentally self-clicks the Stop button.
 - **Independent watchdog (`--watchdog`):** The app spawns a second copy of itself in watchdog mode to monitor the main process ID. If the main process crashes, freezes, or gets killed in Task Manager, the watchdog releases any held mouse buttons and modifier keys immediately.
-- **Smart Typing Guard:** Pauses clicking as soon as you start typing so chat messages stay intact.
-- **FocusGuard:** Pauses within 50 ms when you Alt+Tab away from your target window.
-- **Secure desktop and UAC awareness:** When Windows switches to the lock screen, a UAC prompt, or Ctrl+Alt+Del, held buttons are released and the active run stops.
-- **Tray mode:** Close the main window to keep the engine idling quietly in the system tray.
+- **Smart Typing Guard & FocusGuard:** Pauses clicking immediately when you type or within 50 ms when you Alt+Tab away from your target window, with live pause/block reason pills (`TypingGuard`, `FocusGuard`, `App Filter`, `UIPI`, `Secure Desktop`) in both the main top bar and click-through HUD.
+- **Live running-process picker:** Search and pick active Windows executables directly when configuring Process Filter and App Profiles.
+- **Secure desktop and UAC awareness:** When Windows switches to the lock screen, a UAC prompt, or Ctrl+Alt+Del, held buttons are released and the active run halts cleanly.
+- **Tray mode & compact layout:** Close the main window to idle quietly in the system tray, or resize down to a compact 60px collapsed navigation rail.
 
 ## Architecture
 
@@ -70,8 +75,8 @@ task dev
 
 | Action | Hotkey |
 |---|---|
-| Start / Stop | `F6` / `R` / `K` |
-| Emergency Stop | `Escape` |
+| Start / Stop | `F6` (customizable; legacy `R` / `K` configs preserved) |
+| Emergency Stop | `Escape` (always active, non-unbindable) |
 | Speed Adjust (+1 / -1 CPS) | `Ctrl + =` / `Ctrl + -` |
 | Pick Screen Position | `Ctrl + P` |
 | Record Macro | `Ctrl + Shift + R` |

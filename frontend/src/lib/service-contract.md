@@ -13,8 +13,10 @@ github.com/nrshafi/nanoclick-go/internal/services.<ServiceName>.<MethodName>
 | Wails Binding Name | Parameters | Return Type |
 |---|---|---|
 | `github.com/nrshafi/nanoclick-go/internal/services.ClickerService.Start` | *(none)* | `EngineStatus` |
+| `github.com/nrshafi/nanoclick-go/internal/services.ClickerService.StartFromGUI` | *(none)* | `EngineStatus` |
 | `github.com/nrshafi/nanoclick-go/internal/services.ClickerService.Stop` | *(none)* | `EngineStatus` |
 | `github.com/nrshafi/nanoclick-go/internal/services.ClickerService.Toggle` | *(none)* | `EngineStatus` |
+| `github.com/nrshafi/nanoclick-go/internal/services.ClickerService.ToggleFromGUI` | *(none)* | `EngineStatus` |
 | `github.com/nrshafi/nanoclick-go/internal/services.ClickerService.EmergencyStop` | *(none)* | `EngineStatus` |
 | `github.com/nrshafi/nanoclick-go/internal/services.ClickerService.GetStatus` | *(none)* | `EngineStatus` |
 | `github.com/nrshafi/nanoclick-go/internal/services.ClickerService.UpdateEngine` | `engine: EngineConfig` | `EngineConfig` |
@@ -51,6 +53,7 @@ github.com/nrshafi/nanoclick-go/internal/services.<ServiceName>.<MethodName>
 | `github.com/nrshafi/nanoclick-go/internal/services.ConfigService.SaveConfig` | `cfg: AppConfig` | `AppConfig` |
 | `github.com/nrshafi/nanoclick-go/internal/services.ConfigService.UpdateUI` | `ui: UIConfig` | `UIConfig` |
 | `github.com/nrshafi/nanoclick-go/internal/services.ConfigService.UpdateHotkeys` | `hotkeys: HotkeysConfig` | `HotkeysConfig` |
+| `github.com/nrshafi/nanoclick-go/internal/services.ConfigService.ResetHotkeysToDefaults` | *(none)* | `HotkeysConfig` |
 | `github.com/nrshafi/nanoclick-go/internal/services.ConfigService.ApplyPreset` | `presetId: string` | `AppConfig` |
 | `github.com/nrshafi/nanoclick-go/internal/services.ConfigService.SavePreset` | `preset: Preset` | `[]Preset` |
 | `github.com/nrshafi/nanoclick-go/internal/services.ConfigService.DeletePreset` | `presetId: string` | `[]Preset` |
@@ -71,8 +74,12 @@ github.com/nrshafi/nanoclick-go/internal/services.<ServiceName>.<MethodName>
 | `github.com/nrshafi/nanoclick-go/internal/services.SystemService.RestartAsAdmin` | *(none)* | `bool` |
 | `github.com/nrshafi/nanoclick-go/internal/services.SystemService.GetRunningProcesses` | *(none)* | `[]string` |
 | `github.com/nrshafi/nanoclick-go/internal/services.SystemService.GetCursorInfo` | *(none)* | `CursorSample` |
+| `github.com/nrshafi/nanoclick-go/internal/services.SystemService.GetVirtualScreenBounds` | *(none)* | `VirtualScreenBounds` |
 | `github.com/nrshafi/nanoclick-go/internal/services.SystemService.PickCoordinates` | *(none)* | `{ x: int, y: int }` |
 | `github.com/nrshafi/nanoclick-go/internal/services.SystemService.PickPixelColor` | *(none)* | `CursorSample` |
+| `github.com/nrshafi/nanoclick-go/internal/services.SystemService.SubmitOverlayPick` | `x: int, y: int` | `error` |
+| `github.com/nrshafi/nanoclick-go/internal/services.SystemService.SubmitOverlayPickAtCursor` | *(none)* | `error` |
+| `github.com/nrshafi/nanoclick-go/internal/services.SystemService.CancelOverlayPick` | *(none)* | `error` |
 | `github.com/nrshafi/nanoclick-go/internal/services.SystemService.GetInputDiagnostics` | *(none)* | `[]InputDiagnosticEntry` |
 | `github.com/nrshafi/nanoclick-go/internal/services.SystemService.ClearInputDiagnostics` | *(none)* | `error` |
 
@@ -96,7 +103,7 @@ github.com/nrshafi/nanoclick-go/internal/services.<ServiceName>.<MethodName>
 
 | Event Name | Payload Type | Description |
 |---|---|---|
-| `clicker:status` | `EngineStatus` | Emitted on clicker start/stop/pause and telemetry tick |
+| `clicker:status` | `EngineStatus` | Emitted on clicker start/armed/stop/pause and telemetry tick (includes `paused_reason`, `stop_reason`, `armed_remaining_ms`, `uipi_blocked`) |
 | `macro:status` | `MacroRuntimeStatus` | Emitted on macro play/step/stop/record transitions |
 | `macro:recorded` | `Macro` | Emitted when recording stops and produces a new macro |
 | `overlay:ripple` | `RippleEvent` | Emitted on each click when `visual_ripple` is enabled |
