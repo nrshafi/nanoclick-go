@@ -23,6 +23,7 @@ type Backend interface {
 	GetCursorPos() (int32, int32, error)
 	GetPixelRGB(x, y int32) (uint32, error)
 	GetPrimaryScreenSize() (int32, int32)
+	GetVirtualScreenBounds() (int32, int32, int32, int32)
 	GetForegroundApp() (ForegroundApp, error)
 	IsSecureDesktopActive() bool
 	CheckElevation() ElevationInfo

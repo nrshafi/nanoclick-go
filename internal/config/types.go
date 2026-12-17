@@ -286,7 +286,7 @@ func DefaultEngineConfig() EngineConfig {
 // DefaultHotkeyConfig returns the baseline global hotkey settings.
 func DefaultHotkeyConfig() HotkeyConfig {
 	return HotkeyConfig{
-		Toggle:        "R / K",
+		Toggle:        "F6",
 		ModeSwitch:    "Ctrl+Alt+M",
 		EmergencyStop: "Escape",
 		SpeedUp:       "Ctrl+=",
@@ -418,6 +418,9 @@ func (c *Config) Validate() {
 	}
 
 	// Hotkeys normalization.
+	if strings.TrimSpace(c.Hotkeys.EmergencyStop) == "" {
+		c.Hotkeys.EmergencyStop = "Escape"
+	}
 	if c.Hotkeys.KeyTTLMS == 0 {
 		c.Hotkeys.KeyTTLMS = DefaultKeyTTLMS
 	} else if c.Hotkeys.KeyTTLMS < MinKeyTTLMS {

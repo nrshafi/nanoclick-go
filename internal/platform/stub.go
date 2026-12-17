@@ -70,6 +70,10 @@ func (s *StubBackend) GetPrimaryScreenSize() (int32, int32) {
 	return 1920, 1080
 }
 
+func (s *StubBackend) GetVirtualScreenBounds() (int32, int32, int32, int32) {
+	return 0, 0, 1920, 1080
+}
+
 func (s *StubBackend) GetForegroundApp() (ForegroundApp, error) {
 	return ForegroundApp{}, ErrUnsupportedPlatform
 }

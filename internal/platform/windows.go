@@ -40,8 +40,12 @@ const (
 	keyEventfExtendedKey = 0x0001
 	keyEventfKeyUp       = 0x0002
 
-	smCXScreen = 0
-	smCYScreen = 1
+	smCXScreen        = 0
+	smCYScreen        = 1
+	smXVirtualScreen  = 76
+	smYVirtualScreen  = 77
+	smCXVirtualScreen = 78
+	smCYVirtualScreen = 79
 
 	whKeyboardLL = 13
 	whMouseLL    = 14
@@ -436,6 +440,18 @@ func (w *WindowsBackend) GetPrimaryScreenSize() (int32, int32) {
 		return 1920, 1080
 	}
 	return int32(cx), int32(cy)
+}
+
+func (w *WindowsBackend) GetVirtualScreenBounds() (int32, int32, int32, int32) {
+	vx, _, _ := procGetSystemMetrics.Call(smXVirtualScreen)
+	vy, _, _ := procGetSystemMetrics.Call(smYVirtualScreen)
+	vw, _, _ := procGetSystemMetrics.Call(smCXVirtualScreen)
+	vh, _, _ := procGetSystemMetrics.Call(smCYVirtualScreen)
+	if int32(vw) <= 0 || int32(vh) <= 0 {
+		pw, ph := w.GetPrimaryScreenSize()
+		return 0, 0, pw, ph
+	}
+	return int32(vx), int32(vy), int32(vw), int32(vh)
 }
 
 func (w *WindowsBackend) GetForegroundApp() (ForegroundApp, error) {

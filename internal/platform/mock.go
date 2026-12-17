@@ -23,6 +23,10 @@ type MockBackend struct {
 	cursorY       int32
 	screenW       int32
 	screenH       int32
+	virtX         int32
+	virtY         int32
+	virtW         int32
+	virtH         int32
 	pixels        map[[2]int32]uint32
 	foreground    ForegroundApp
 	foregroundErr error
@@ -31,6 +35,7 @@ type MockBackend struct {
 	hookHandler   HookEventHandler
 	releaseCount  int
 	restartErr    error
+	sendErr       error
 }
 
 // NewMockBackend creates a MockBackend with sensible defaults (1920x1080 screen).
@@ -52,6 +57,9 @@ func (m *MockBackend) SendMouseClick(button MouseButton, count int) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.sendErr != nil {
+		return m.sendErr
+	}
 	m.actions = append(m.actions, MockAction{Type: "mouse_click", Button: button, Count: count})
 	return nil
 }
@@ -59,6 +67,9 @@ func (m *MockBackend) SendMouseClick(button MouseButton, count int) error {
 func (m *MockBackend) SendMouseDown(button MouseButton) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.sendErr != nil {
+		return m.sendErr
+	}
 	m.actions = append(m.actions, MockAction{Type: "mouse_down", Button: button})
 	return nil
 }
@@ -140,6 +151,15 @@ func (m *MockBackend) GetPrimaryScreenSize() (int32, int32) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.screenW, m.screenH
+}
+
+func (m *MockBackend) GetVirtualScreenBounds() (int32, int32, int32, int32) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.virtW > 0 && m.virtH > 0 {
+		return m.virtX, m.virtY, m.virtW, m.virtH
+	}
+	return 0, 0, m.screenW, m.screenH
 }
 
 func (m *MockBackend) GetForegroundApp() (ForegroundApp, error) {
@@ -224,6 +244,21 @@ func (m *MockBackend) SetScreenSize(w, h int32) {
 	defer m.mu.Unlock()
 	m.screenW = w
 	m.screenH = h
+}
+
+func (m *MockBackend) SetVirtualScreenBounds(x, y, w, h int32) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.virtX = x
+	m.virtY = y
+	m.virtW = w
+	m.virtH = h
+}
+
+func (m *MockBackend) SetSendError(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sendErr = err
 }
 
 func (m *MockBackend) SetForegroundApp(app ForegroundApp, err error) {

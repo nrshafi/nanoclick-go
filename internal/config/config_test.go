@@ -258,3 +258,41 @@ func TestFullBackupExportImport(t *testing.T) {
 		t.Fatalf("imported macros mismatch: %s", string(gotMacros))
 	}
 }
+
+func TestDefaultToggleF6AndBackwardCompatHotkeys(t *testing.T) {
+	def := DefaultHotkeyConfig()
+	if def.Toggle != "F6" {
+		t.Fatalf("expected default Toggle=F6, got %q", def.Toggle)
+	}
+	if def.EmergencyStop != "Escape" {
+		t.Fatalf("expected default EmergencyStop=Escape, got %q", def.EmergencyStop)
+	}
+
+	// Empty EmergencyStop heals to Escape on Validate().
+	cfg := DefaultConfig()
+	cfg.Hotkeys.EmergencyStop = ""
+	cfg.Validate()
+	if cfg.Hotkeys.EmergencyStop != "Escape" {
+		t.Fatalf("expected empty EmergencyStop to normalize to Escape, got %q", cfg.Hotkeys.EmergencyStop)
+	}
+
+	// Backward compatibility: existing config.json with legacy "R / K" toggle is preserved on load.
+	store, err := NewStoreAt(t.TempDir(), false)
+	if err != nil {
+		t.Fatalf("NewStoreAt: %v", err)
+	}
+	legacyJSON := `{"schema_version":2,"hotkeys":{"toggle":"R / K","emergency_stop":""}}`
+	if err := os.WriteFile(store.ConfigPath(), []byte(legacyJSON), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	loaded, err := store.LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if loaded.Hotkeys.Toggle != "R / K" {
+		t.Fatalf("expected legacy user toggle 'R / K' to be preserved, got %q", loaded.Hotkeys.Toggle)
+	}
+	if loaded.Hotkeys.EmergencyStop != "Escape" {
+		t.Fatalf("expected missing emergency_stop to default to Escape, got %q", loaded.Hotkeys.EmergencyStop)
+	}
+}
