@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type {
   AppConfig,
+  AppProfile,
   EngineConfig,
   EngineStatus,
   HotkeysConfig,
@@ -35,7 +36,18 @@ import {
   SystemAPI,
   subscribeEvent,
 } from './lib/bridge';
-import { StatusBadge } from './components/ui';
+import {
+  getEngineStatusPresentation,
+  parseBackendError,
+} from './lib/uiHelpers';
+import {
+  Banner,
+  Icon,
+  KeyBadge,
+  StatusPill,
+  ToastProvider,
+  useToast,
+} from './components/ui';
 import { ClickerView } from './views/ClickerView';
 import { MacroEditorView } from './views/MacroEditorView';
 import { PresetsView } from './views/PresetsView';
@@ -47,19 +59,42 @@ import { SettingsView } from './views/SettingsView';
 const NAV_ITEMS: Array<{
   id: NavSection;
   label: string;
+  shortcut: string;
   icon: typeof MousePointerClick;
 }> = [
-  { id: 'clicker', label: 'Clicker', icon: MousePointerClick },
-  { id: 'macros', label: 'Macros', icon: Layers },
-  { id: 'presets', label: 'Presets & Profiles', icon: Sliders },
-  { id: 'guards', label: 'Safety & Guards', icon: Shield },
-  { id: 'hotkeys', label: 'Hotkeys', icon: Keyboard },
-  { id: 'stats', label: 'Telemetry', icon: BarChart3 },
-  { id: 'settings', label: 'Settings', icon: Settings },
+  { id: 'clicker', label: 'Clicker', shortcut: 'Ctrl+1', icon: MousePointerClick },
+  { id: 'macros', label: 'Macros', shortcut: 'Ctrl+2', icon: Layers },
+  { id: 'presets', label: 'Presets & Profiles', shortcut: 'Ctrl+3', icon: Sliders },
+  { id: 'guards', label: 'Safety & Guards', shortcut: 'Ctrl+4', icon: Shield },
+  { id: 'hotkeys', label: 'Hotkeys', shortcut: 'Ctrl+5', icon: Keyboard },
+  { id: 'stats', label: 'Telemetry', shortcut: 'Ctrl+6', icon: BarChart3 },
+  { id: 'settings', label: 'Settings', shortcut: 'Ctrl+7', icon: Settings },
 ];
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return (
+    tag === 'INPUT' ||
+    tag === 'TEXTAREA' ||
+    tag === 'SELECT' ||
+    target.isContentEditable
+  );
+}
+
 export function App() {
+  return (
+    <ToastProvider>
+      <AppShell />
+    </ToastProvider>
+  );
+}
+
+function AppShell() {
+  const toast = useToast();
   const [section, setSection] = useState<NavSection>('clicker');
+  const [railCollapsed, setRailCollapsed] = useState<boolean | undefined>(undefined);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [macros, setMacros] = useState<Macro[]>([]);
   const [ignoredKeys, setIgnoredKeys] = useState<string[]>([]);
@@ -88,28 +123,58 @@ export function App() {
     uac_release_active: true,
     typing_guard_paused: false,
     focus_guard_paused: false,
+    uipi_blocked: false,
     active_window_process: 'nanoclick-go.exe',
     portable_mode: false,
     config_dir: '',
   });
 
+  const prevStopReasonRef = useRef<string | undefined>(undefined);
+
+  const reportError = useCallback(
+    (err: unknown, fallbackTitle: string, retryFn?: () => void) => {
+      const parsed = parseBackendError(err, fallbackTitle);
+      if (parsed.kind === 'pick_cancelled') {
+        toast.info(parsed.title, parsed.message);
+        return;
+      }
+      if (parsed.kind === 'owner_conflict' && retryFn) {
+        toast.danger(parsed.title, parsed.message, {
+          label: 'Stop Active & Retry',
+          onClick: () => {
+            void ClickerAPI.emergencyStop().then(() => retryFn());
+          },
+        });
+        return;
+      }
+      toast.danger(parsed.title, parsed.message);
+    },
+    [toast],
+  );
+
   const loadAll = useCallback(async () => {
-    const [cfg, macroList, status, mStatus, sys, keys, diags] = await Promise.all([
-      ConfigAPI.getConfig(),
-      MacroAPI.listMacros(),
-      ClickerAPI.getStatus(),
-      MacroAPI.getPlaybackStatus(),
-      SystemAPI.getSystemStatus(),
-      ConfigAPI.getIgnoredKeys(),
-      SystemAPI.getInputDiagnostics(),
-    ]);
-    setConfig(cfg);
-    setMacros(macroList);
-    setEngineStatus(status);
-    setMacroRuntime(mStatus);
-    setSystemStatus(sys);
-    setIgnoredKeys(keys);
-    setDiagnostics(diags);
+    setLoadError(null);
+    try {
+      const [cfg, macroList, status, mStatus, sys, keys, diags] = await Promise.all([
+        ConfigAPI.getConfig(),
+        MacroAPI.listMacros(),
+        ClickerAPI.getStatus(),
+        MacroAPI.getPlaybackStatus(),
+        SystemAPI.getSystemStatus(),
+        ConfigAPI.getIgnoredKeys(),
+        SystemAPI.getInputDiagnostics(),
+      ]);
+      setConfig(cfg);
+      setMacros(macroList);
+      setEngineStatus(status);
+      setMacroRuntime(mStatus);
+      setSystemStatus(sys);
+      setIgnoredKeys(keys);
+      setDiagnostics(diags);
+    } catch (err) {
+      const parsed = parseBackendError(err, 'Failed to load configuration');
+      setLoadError(parsed.message);
+    }
   }, []);
 
   useEffect(() => {
@@ -126,227 +191,427 @@ export function App() {
   // Subscribe to Wails v3 / mock backend events
   useEffect(() => {
     const unsubs = [
-      subscribeEvent<EngineStatus>(BRIDGE_EVENTS.ClickerStatus, setEngineStatus),
+      subscribeEvent<EngineStatus>(BRIDGE_EVENTS.ClickerStatus, (next) => {
+        setEngineStatus(next);
+        if (next.state === 'stopped' && next.stop_reason !== prevStopReasonRef.current) {
+          if (next.stop_reason === 'emergency_stop') {
+            toast.warn('Emergency Stop', 'All engines halted and mouse buttons released.');
+          } else if (next.stop_reason === 'secure_desktop') {
+            toast.warn('Stopped: Secure Desktop', 'Windows UAC or lock screen detected; inputs released.');
+          }
+        }
+        prevStopReasonRef.current = next.stop_reason;
+      }),
       subscribeEvent<MacroRuntimeStatus>(BRIDGE_EVENTS.MacroStatus, setMacroRuntime),
       subscribeEvent<SystemStatus>(BRIDGE_EVENTS.SystemStatus, setSystemStatus),
       subscribeEvent<AppConfig>(BRIDGE_EVENTS.ConfigUpdated, setConfig),
-      subscribeEvent<Macro>(BRIDGE_EVENTS.MacroRecorded, () => {
-        void MacroAPI.listMacros().then(setMacros);
+      subscribeEvent<Macro>(BRIDGE_EVENTS.MacroRecorded, (recorded) => {
+        void MacroAPI.listMacros()
+          .then(setMacros)
+          .catch((err) => reportError(err, 'Failed to refresh macros'));
+        if (recorded?.name) {
+          toast.success('Macro Recorded', `Saved "${recorded.name}" (${recorded.actions?.length ?? 0} steps).`);
+        }
       }),
     ];
     return () => {
       unsubs.forEach((fn) => fn());
     };
+  }, [reportError, toast]);
+
+  // Global keyboard shortcuts: Ctrl+1..Ctrl+7 switch navigation section
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+        if (isEditableTarget(e.target)) return;
+        const digit = Number(e.key);
+        if (digit >= 1 && digit <= NAV_ITEMS.length) {
+          e.preventDefault();
+          setSection(NAV_ITEMS[digit - 1].id);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
   const handleUpdateEngine = async (nextEngine: EngineConfig) => {
     if (!config) return;
+    const prev = config.engine;
     setConfig({ ...config, engine: nextEngine });
-    await ClickerAPI.updateEngine(nextEngine);
+    try {
+      const saved = await ClickerAPI.updateEngine(nextEngine);
+      setConfig((curr) => (curr ? { ...curr, engine: saved } : curr));
+    } catch (err) {
+      setConfig((curr) => (curr ? { ...curr, engine: prev } : curr));
+      reportError(err, 'Failed to update clicker settings');
+    }
   };
 
   const handleUpdateUI = async (nextUI: UIConfig) => {
     if (!config) return;
+    const prev = config.ui;
     setConfig({ ...config, ui: nextUI });
-    await ConfigAPI.updateUI(nextUI);
+    try {
+      const saved = await ConfigAPI.updateUI(nextUI);
+      setConfig((curr) => (curr ? { ...curr, ui: saved } : curr));
+    } catch (err) {
+      setConfig((curr) => (curr ? { ...curr, ui: prev } : curr));
+      reportError(err, 'Failed to save UI settings');
+    }
   };
 
   const handleUpdateHotkeys = async (nextHotkeys: HotkeysConfig) => {
     if (!config) return;
+    const prev = config.hotkeys;
     setConfig({ ...config, hotkeys: nextHotkeys });
-    await ConfigAPI.updateHotkeys(nextHotkeys);
+    try {
+      const saved = await ConfigAPI.updateHotkeys(nextHotkeys);
+      setConfig((curr) => (curr ? { ...curr, hotkeys: saved } : curr));
+    } catch (err) {
+      setConfig((curr) => (curr ? { ...curr, hotkeys: prev } : curr));
+      reportError(err, 'Invalid hotkey binding');
+    }
+  };
+
+  const handleResetHotkeys = async () => {
+    try {
+      const defaults = await ConfigAPI.resetHotkeysToDefaults();
+      setConfig((curr) => (curr ? { ...curr, hotkeys: defaults } : curr));
+      toast.success('Hotkeys Reset', 'Restored default bindings (Toggle: F6, E-Stop: Esc).');
+    } catch (err) {
+      reportError(err, 'Failed to reset hotkeys');
+    }
   };
 
   const handleToggleRun = async () => {
-    const next = await ClickerAPI.toggle();
-    setEngineStatus(next);
+    try {
+      const next = await ClickerAPI.toggleFromGUI();
+      setEngineStatus(next);
+    } catch (err) {
+      reportError(err, 'Cannot start Clicker', () => {
+        void handleToggleRun();
+      });
+    }
   };
 
   const handleEmergencyStop = async () => {
-    const next = await ClickerAPI.emergencyStop();
-    setEngineStatus(next);
-    const diags = await SystemAPI.getInputDiagnostics();
-    setDiagnostics(diags);
+    try {
+      const next = await ClickerAPI.emergencyStop();
+      setEngineStatus(next);
+      const diags = await SystemAPI.getInputDiagnostics();
+      setDiagnostics(diags);
+    } catch (err) {
+      reportError(err, 'Emergency Stop failed');
+    }
   };
 
   const handleApplyPreset = async (id: string) => {
-    const updated = await ConfigAPI.applyPreset(id);
-    setConfig(updated);
+    try {
+      const updated = await ConfigAPI.applyPreset(id);
+      setConfig(updated);
+      const preset = updated.presets.find((p) => p.id === id);
+      if (preset) {
+        toast.success('Preset Applied', `${preset.name} (${preset.target_cps.toFixed(1)} CPS)`);
+      }
+    } catch (err) {
+      reportError(err, 'Failed to apply preset');
+    }
   };
 
   const handleSavePreset = async (preset: Preset) => {
     if (!config) return;
-    const nextPresets = await ConfigAPI.savePreset(preset);
-    setConfig({ ...config, presets: nextPresets });
+    try {
+      const nextPresets = await ConfigAPI.savePreset(preset);
+      setConfig({ ...config, presets: nextPresets });
+      toast.success('Preset Saved', preset.name);
+    } catch (err) {
+      reportError(err, 'Failed to save preset');
+    }
   };
 
   const handleDeletePreset = async (id: string) => {
     if (!config) return;
-    const nextPresets = await ConfigAPI.deletePreset(id);
-    setConfig({ ...config, presets: nextPresets });
+    const target = config.presets.find((p) => p.id === id);
+    try {
+      const nextPresets = await ConfigAPI.deletePreset(id);
+      setConfig({ ...config, presets: nextPresets });
+      toast.info('Preset Deleted', target?.name ?? id);
+    } catch (err) {
+      reportError(err, 'Failed to delete preset');
+    }
   };
 
-  if (!config) {
+  const handleUpdateAppProfiles = async (profiles: AppProfile[]) => {
+    if (!config) return;
+    try {
+      const next = await ConfigAPI.updateAppProfiles(profiles);
+      setConfig({ ...config, app_profiles: next });
+    } catch (err) {
+      reportError(err, 'Failed to update application profiles');
+    }
+  };
+
+  const handleToggleRail = () => {
+    setRailCollapsed((prev) => {
+      if (prev === undefined) {
+        return typeof window !== 'undefined' && window.innerWidth <= 1023 ? false : true;
+      }
+      return !prev;
+    });
+  };
+
+  if (loadError) {
     return (
-      <div className="flex h-full items-center justify-center surface-base text-[var(--text-muted)] text-[13px]">
-        Initializing NanoClick Go…
+      <div className="flex h-screen w-screen items-center justify-center surface-base p-6">
+        <div className="w-full max-w-md">
+          <Banner
+            tone="danger"
+            title="Failed to initialize NanoClick Go"
+            description={loadError}
+            action={
+              <button
+                type="button"
+                onClick={() => void loadAll()}
+                className="rounded-md bg-[var(--accent)] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[var(--accent-hover)] cursor-pointer"
+              >
+                Retry
+              </button>
+            }
+          />
+        </div>
       </div>
     );
   }
 
-  const isRunning = engineStatus.state === 'running';
-  const statusTone =
-    engineStatus.state === 'running'
-      ? 'active'
-      : engineStatus.state === 'paused'
-        ? 'warn'
-        : engineStatus.state === 'stopped'
-          ? 'danger'
-          : 'neutral';
+  if (!config) {
+    return (
+      <div
+        className="flex h-screen w-screen items-center justify-center surface-base text-[var(--text-muted)] text-[13px] gap-2"
+        role="status"
+      >
+        <Icon name="reticle" size={16} className="text-[var(--accent)]" />
+        <span>Loading configuration…</span>
+      </div>
+    );
+  }
 
-  const statusLabel =
-    engineStatus.state === 'running'
-      ? 'Running'
-      : engineStatus.state === 'paused'
-        ? 'Paused'
-        : engineStatus.state === 'stopped'
-          ? 'Halted'
-          : 'Idle';
+  const isActiveRun =
+    engineStatus.state === 'running' ||
+    engineStatus.state === 'armed' ||
+    engineStatus.state === 'paused';
+
+  const statusPresentation = getEngineStatusPresentation(engineStatus);
+  const activePresetObj = config.presets.find((p) => p.name === engineStatus.active_preset_name);
 
   return (
     <div className="flex h-screen w-screen overflow-hidden surface-base text-[var(--text-primary)]">
-      {/* 220px Left Navigation Rail */}
-      <aside className="w-[220px] shrink-0 flex flex-col surface-elevated border-y-0 border-l-0 hairline-r">
-        <div className="h-12 px-4 flex items-center justify-between hairline-b">
-          <div className="flex items-center gap-2">
-            <div className="flex h-6 w-6 items-center justify-center rounded-md bg-[var(--accent)] text-white">
-              <Activity className="h-3.5 w-3.5" />
+      {/* Collapsible Left Navigation Rail (208px -> 60px <= 1023px / manual toggle) */}
+      <aside
+        className="nav-rail shrink-0 flex flex-col overflow-hidden"
+        data-collapsed={railCollapsed === undefined ? undefined : String(railCollapsed)}
+        aria-label="Primary navigation"
+      >
+        <div className="nav-header h-12 px-3 flex items-center justify-between hairline-b gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="nav-brand-icon flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[var(--accent)] text-white">
+              <Activity className="h-3.5 w-3.5" aria-hidden="true" />
             </div>
-            <span className="text-[13.5px] font-semibold tracking-tight">NanoClick Go</span>
+            <span className="nav-label text-[13px] font-semibold tracking-tight truncate">
+              NanoClick Go
+            </span>
           </div>
-          <span className="text-[10.5px] font-mono-tabular text-[var(--text-muted)]">v1.5</span>
+          <button
+            type="button"
+            onClick={handleToggleRail}
+            title="Toggle navigation rail"
+            aria-label="Toggle navigation rail"
+            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+          >
+            <Icon name="panel-left" size={14} />
+          </button>
         </div>
 
-        <nav className="flex-1 p-2.5 space-y-0.5 overflow-y-auto">
+        <nav className="flex-1 p-2 space-y-0.5 overflow-y-auto">
           {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
+            const NavIcon = item.icon;
             const active = section === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
+                aria-label={`${item.label} (${item.shortcut})`}
+                title={`${item.label} (${item.shortcut})`}
                 onClick={() => setSection(item.id)}
-                className={`flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-[12.5px] font-medium transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-[var(--bg-hover)] text-[var(--text-primary)]'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--text-primary)]'
-                }`}
+                className="nav-item cursor-pointer"
               >
-                <Icon
+                <NavIcon
                   className={`h-4 w-4 shrink-0 ${
                     active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
                   }`}
+                  aria-hidden="true"
                 />
-                <span>{item.label}</span>
+                <span className="nav-label truncate">{item.label}</span>
               </button>
             );
           })}
         </nav>
 
-        <div className="p-3 hairline-t flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
-          <span className="font-mono-tabular">
-            {systemStatus.watchdog_active ? 'Guard OK' : 'Guard Off'}
-          </span>
-          <button
-            type="button"
-            onClick={() =>
-              void handleUpdateUI({
-                ...config.ui,
-                theme: config.ui.theme === 'dark' ? 'light' : 'dark',
-              })
-            }
-            title="Toggle Dark / Light theme"
-            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
-          >
-            {config.ui.theme === 'dark' ? (
-              <>
-                <Sun className="h-3.5 w-3.5" />
-                <span>Light</span>
-              </>
-            ) : (
-              <>
-                <Moon className="h-3.5 w-3.5" />
-                <span>Dark</span>
-              </>
-            )}
-          </button>
+        <div className="p-2.5 hairline-t space-y-2 text-[11px] text-[var(--text-muted)]">
+          {!systemStatus.is_elevated && (
+            <button
+              type="button"
+              onClick={() => setSection('guards')}
+              title="Standard privilege token (UIPI). Click to view elevation options."
+              className="flex w-full items-center justify-center gap-1.5 rounded-md border border-[var(--semantic-warn-border)] bg-[var(--semantic-warn-muted)] px-2 py-1 text-[11px] font-medium text-[var(--semantic-warn-text)] hover:opacity-90 cursor-pointer"
+            >
+              <Icon name="shield" size={12} />
+              <span className="nav-footer-text truncate">Standard (UIPI)</span>
+            </button>
+          )}
+
+          <div className="flex items-center justify-between gap-1">
+            <span
+              className="nav-footer-text font-mono-tabular truncate"
+              title={`Watchdog PID ${systemStatus.watchdog_pid}`}
+            >
+              {systemStatus.watchdog_active ? 'Guard OK' : 'Guard Off'}
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                void handleUpdateUI({
+                  ...config.ui,
+                  theme: config.ui.theme === 'dark' ? 'light' : 'dark',
+                })
+              }
+              title="Toggle Dark / Light theme"
+              aria-label="Toggle Dark / Light theme"
+              className="inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1 hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer mx-auto sm:mx-0"
+            >
+              {config.ui.theme === 'dark' ? (
+                <>
+                  <Sun className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="nav-footer-text">Light</span>
+                </>
+              ) : (
+                <>
+                  <Moon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="nav-footer-text">Dark</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </aside>
 
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        {/* Compact Top Status Bar */}
-        <header className="h-12 shrink-0 px-5 flex items-center justify-between gap-4 surface-elevated border-x-0 border-t-0 hairline-b">
-          <div className="flex items-center gap-3 min-w-0">
-            <StatusBadge tone={statusTone} label={statusLabel} pulse={isRunning} />
+        {/* Top Command Bar (48px) */}
+        <header className="command-bar shrink-0 px-4 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0" role="status" aria-live="polite">
+            <StatusPill
+              tone={statusPresentation.tone}
+              label={statusPresentation.label}
+              detail={statusPresentation.detail}
+              pulse={statusPresentation.pulse}
+              size="md"
+            />
 
-            <div className="flex items-center gap-1.5 text-[12px] font-mono-tabular pl-2 border-l border-[var(--border-subtle)]">
+            {systemStatus.uipi_blocked && engineStatus.paused_reason !== 'uipi_blocked' && (
+              <StatusPill tone="warn" label="UIPI" size="sm" />
+            )}
+
+            <div className="flex items-center gap-1.5 text-[12px] font-mono-tabular pl-2.5 border-l border-[var(--border-subtle)] shrink-0">
               <span className="text-[var(--text-muted)]">CPS</span>
               <span className="font-semibold text-[var(--text-primary)]">
                 {engineStatus.live_cps.toFixed(1)}
               </span>
             </div>
 
-            <div className="hidden sm:flex items-center gap-1.5 text-[11.5px] pl-2 border-l border-[var(--border-subtle)] truncate">
-              <span className="text-[var(--text-muted)]">Owner</span>
-              <span className="rounded px-1.5 py-0.5 surface-inset text-[var(--text-secondary)] font-mono-tabular truncate">
+            <div className="hidden lg:flex items-center gap-1.5 text-[11.5px] pl-2.5 border-l border-[var(--border-subtle)] min-w-0">
+              <span className="text-[var(--text-muted)] shrink-0">Owner</span>
+              <span className="rounded px-1.5 py-0.5 surface-inset text-[var(--text-secondary)] font-mono-tabular truncate max-w-[130px]">
                 {engineStatus.active_owner}
               </span>
             </div>
+
+            {/* 1-Click Active Preset Switcher */}
+            {config.presets.length > 0 && (
+              <div className="hidden md:flex items-center gap-1.5 pl-2.5 border-l border-[var(--border-subtle)] min-w-0">
+                <label
+                  htmlFor="topbar-preset-select"
+                  className="text-[11px] text-[var(--text-muted)] shrink-0"
+                >
+                  Preset
+                </label>
+                <select
+                  id="topbar-preset-select"
+                  aria-label="Quick switch active preset"
+                  value={activePresetObj?.id ?? ''}
+                  onChange={(e) => {
+                    if (e.target.value) void handleApplyPreset(e.target.value);
+                  }}
+                  className="rounded-md surface-inset px-2 py-1 text-[11.5px] font-medium text-[var(--text-primary)] max-w-[150px] truncate cursor-pointer"
+                >
+                  {!activePresetObj && (
+                    <option value="">{engineStatus.active_preset_name || 'Custom'}</option>
+                  )}
+                  {config.presets.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.name} ({preset.target_cps.toFixed(0)} CPS)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={handleToggleRun}
+              onClick={() => void handleToggleRun()}
               className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-[12px] font-medium transition-colors cursor-pointer ${
-                isRunning
+                isActiveRun
                   ? 'bg-[var(--bg-hover)] text-[var(--text-primary)] border border-[var(--border-strong)]'
-                  : 'bg-[var(--accent)] text-white hover:opacity-90'
+                  : 'bg-[var(--accent)] text-white hover:bg-[var(--accent-hover)]'
               }`}
             >
-              {isRunning ? (
+              {isActiveRun ? (
                 <>
-                  <Square className="h-3.5 w-3.5 fill-current" />
-                  Stop
+                  <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                  <span>{engineStatus.state === 'armed' ? 'Cancel' : 'Stop'}</span>
                 </>
               ) : (
                 <>
-                  <Play className="h-3.5 w-3.5 fill-current" />
-                  Start
+                  <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                  <span>Start</span>
                 </>
               )}
             </button>
 
             <button
               type="button"
-              onClick={handleEmergencyStop}
-              title={`Emergency Stop (${config.hotkeys.emergency_stop || 'Escape'})`}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--semantic-danger)]/40 bg-[var(--semantic-danger-muted)] px-3 py-1.5 text-[12px] font-medium text-[var(--semantic-danger)] hover:bg-[var(--semantic-danger)] hover:text-white transition-colors cursor-pointer"
+              onClick={() => void handleEmergencyStop()}
+              title="Emergency Stop (Esc is always active and cannot be unbound)"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--semantic-danger-border)] bg-[var(--semantic-danger-muted)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--semantic-danger-text)] hover:bg-[var(--semantic-danger)] hover:text-white transition-colors cursor-pointer"
             >
-              <OctagonX className="h-3.5 w-3.5" />
-              E-Stop
+              <OctagonX className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>E-Stop</span>
+              <KeyBadge keys="Esc" className="ml-0.5 border-current/30 bg-transparent text-current" />
             </button>
           </div>
         </header>
 
-        {/* Spacious Structured Main Pane */}
+        {/* Scrollable Main Content Pane */}
         <main className="flex-1 overflow-y-auto p-5">
           <div className="max-w-5xl mx-auto">
             {section === 'clicker' && (
               <ClickerView
                 engine={config.engine}
                 status={engineStatus}
+                toggleHotkey={config.hotkeys.toggle || 'F6'}
                 onUpdateEngine={handleUpdateEngine}
                 onToggleRun={handleToggleRun}
               />
@@ -356,7 +621,11 @@ export function App() {
               <MacroEditorView
                 macros={macros}
                 runtime={macroRuntime}
-                onMacrosChanged={() => void MacroAPI.listMacros().then(setMacros)}
+                onMacrosChanged={() =>
+                  MacroAPI.listMacros()
+                    .then(setMacros)
+                    .catch((err) => reportError(err, 'Failed to reload macros'))
+                }
               />
             )}
 
@@ -371,10 +640,7 @@ export function App() {
                 onSavePreset={handleSavePreset}
                 onDeletePreset={handleDeletePreset}
                 onUpdateHotkeys={handleUpdateHotkeys}
-                onUpdateAppProfiles={async (profiles) => {
-                  const next = await ConfigAPI.updateAppProfiles(profiles);
-                  setConfig({ ...config, app_profiles: next });
-                }}
+                onUpdateAppProfiles={handleUpdateAppProfiles}
               />
             )}
 
@@ -385,13 +651,22 @@ export function App() {
                 ignoredKeys={ignoredKeys}
                 onUpdateUI={handleUpdateUI}
                 onUpdateIgnoredKeys={async (keys) => {
-                  const next = await ConfigAPI.setIgnoredKeys(keys);
-                  setIgnoredKeys(next);
+                  try {
+                    const next = await ConfigAPI.setIgnoredKeys(keys);
+                    setIgnoredKeys(next);
+                  } catch (err) {
+                    reportError(err, 'Failed to update ignored keys');
+                  }
                 }}
                 onRestartAsAdmin={async () => {
-                  await SystemAPI.restartAsAdmin();
-                  const sys = await SystemAPI.getSystemStatus();
-                  setSystemStatus(sys);
+                  try {
+                    await SystemAPI.restartAsAdmin();
+                    const sys = await SystemAPI.getSystemStatus();
+                    setSystemStatus(sys);
+                    toast.info('Elevation Requested', 'Approve the Windows UAC prompt to relaunch as Administrator.');
+                  } catch (err) {
+                    reportError(err, 'Failed to request Administrator restart');
+                  }
                 }}
               />
             )}
@@ -402,14 +677,24 @@ export function App() {
                 engine={config.engine}
                 diagnostics={diagnostics}
                 onUpdateHotkeys={handleUpdateHotkeys}
+                onResetHotkeys={handleResetHotkeys}
                 onUpdateEngine={handleUpdateEngine}
                 onRefreshDiagnostics={async () => {
-                  const diags = await SystemAPI.getInputDiagnostics();
-                  setDiagnostics(diags);
+                  try {
+                    const diags = await SystemAPI.getInputDiagnostics();
+                    setDiagnostics(diags);
+                  } catch (err) {
+                    reportError(err, 'Failed to load diagnostics');
+                  }
                 }}
                 onClearDiagnostics={async () => {
-                  await SystemAPI.clearInputDiagnostics();
-                  setDiagnostics([]);
+                  try {
+                    await SystemAPI.clearInputDiagnostics();
+                    setDiagnostics([]);
+                    toast.info('Diagnostics Cleared');
+                  } catch (err) {
+                    reportError(err, 'Failed to clear diagnostics');
+                  }
                 }}
               />
             )}
@@ -418,8 +703,13 @@ export function App() {
               <StatsView
                 stats={config.stats}
                 onResetStats={async () => {
-                  const next = await ConfigAPI.resetStats();
-                  setConfig({ ...config, stats: next });
+                  try {
+                    const next = await ConfigAPI.resetStats();
+                    setConfig({ ...config, stats: next });
+                    toast.info('Telemetry Reset', 'All session counters and history cleared.');
+                  } catch (err) {
+                    reportError(err, 'Failed to reset telemetry');
+                  }
                 }}
               />
             )}

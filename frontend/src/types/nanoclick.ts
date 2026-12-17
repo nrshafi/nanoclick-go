@@ -218,7 +218,28 @@ export interface Macro {
 
 // ── Runtime Telemetry & System Status ────────────────────────────────────────
 
-export type EngineRunState = 'idle' | 'running' | 'paused' | 'stopped';
+export type EngineRunState = 'idle' | 'armed' | 'running' | 'paused' | 'stopped';
+
+export type EnginePauseReason =
+  | ''
+  | 'typing_guard'
+  | 'focus_guard'
+  | 'app_filter'
+  | 'uipi_blocked'
+  | 'gui_lock'
+  | 'start_delay'
+  | 'user_pause';
+
+export type EngineStopReason =
+  | ''
+  | 'user_stop'
+  | 'toggle'
+  | 'emergency_stop'
+  | 'secure_desktop'
+  | 'click_limit'
+  | 'duration_limit'
+  | 'time_limit'
+  | 'shutdown';
 
 export interface EngineStatus {
   state: EngineRunState;
@@ -228,7 +249,9 @@ export interface EngineStatus {
   session_clicks: number;
   run_clicks: number;
   active_ms: number;
-  paused_reason?: string;
+  paused_reason?: EnginePauseReason;
+  stop_reason?: EngineStopReason;
+  armed_remaining_ms?: number;
 }
 
 export interface MacroRuntimeStatus {
@@ -247,9 +270,22 @@ export interface SystemStatus {
   uac_release_active: boolean;
   typing_guard_paused: boolean;
   focus_guard_paused: boolean;
+  uipi_blocked?: boolean;
   active_window_process: string;
   portable_mode: boolean;
   config_dir: string;
+}
+
+export interface VirtualScreenBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface Coordinates {
+  x: number;
+  y: number;
 }
 
 export interface InputDiagnosticEntry {

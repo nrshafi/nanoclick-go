@@ -2,6 +2,7 @@ import { Call, Events } from '@wailsio/runtime';
 import type {
   AppConfig,
   AppProfile,
+  Coordinates,
   CursorSample,
   EngineConfig,
   EngineStatus,
@@ -14,6 +15,7 @@ import type {
   RippleEvent,
   SystemStatus,
   UIConfig,
+  VirtualScreenBounds,
 } from '../types/nanoclick';
 import { clampCps, rgbIntToHex } from './macroUtils';
 
@@ -22,8 +24,10 @@ const SVC_PREFIX = 'github.com/nrshafi/nanoclick-go/internal/services';
 export const SERVICE_METHODS = {
   // ClickerService
   ClickerStart: `${SVC_PREFIX}.ClickerService.Start`,
+  ClickerStartFromGUI: `${SVC_PREFIX}.ClickerService.StartFromGUI`,
   ClickerStop: `${SVC_PREFIX}.ClickerService.Stop`,
   ClickerToggle: `${SVC_PREFIX}.ClickerService.Toggle`,
+  ClickerToggleFromGUI: `${SVC_PREFIX}.ClickerService.ToggleFromGUI`,
   ClickerEmergencyStop: `${SVC_PREFIX}.ClickerService.EmergencyStop`,
   ClickerGetStatus: `${SVC_PREFIX}.ClickerService.GetStatus`,
   ClickerUpdateEngine: `${SVC_PREFIX}.ClickerService.UpdateEngine`,
@@ -50,6 +54,7 @@ export const SERVICE_METHODS = {
   ConfigSave: `${SVC_PREFIX}.ConfigService.SaveConfig`,
   ConfigUpdateUI: `${SVC_PREFIX}.ConfigService.UpdateUI`,
   ConfigUpdateHotkeys: `${SVC_PREFIX}.ConfigService.UpdateHotkeys`,
+  ConfigResetHotkeysToDefaults: `${SVC_PREFIX}.ConfigService.ResetHotkeysToDefaults`,
   ConfigApplyPreset: `${SVC_PREFIX}.ConfigService.ApplyPreset`,
   ConfigSavePreset: `${SVC_PREFIX}.ConfigService.SavePreset`,
   ConfigDeletePreset: `${SVC_PREFIX}.ConfigService.DeletePreset`,
@@ -65,8 +70,12 @@ export const SERVICE_METHODS = {
   SystemRestartAsAdmin: `${SVC_PREFIX}.SystemService.RestartAsAdmin`,
   SystemGetRunningProcesses: `${SVC_PREFIX}.SystemService.GetRunningProcesses`,
   SystemGetCursorInfo: `${SVC_PREFIX}.SystemService.GetCursorInfo`,
+  SystemGetVirtualScreenBounds: `${SVC_PREFIX}.SystemService.GetVirtualScreenBounds`,
   SystemPickCoordinates: `${SVC_PREFIX}.SystemService.PickCoordinates`,
   SystemPickPixelColor: `${SVC_PREFIX}.SystemService.PickPixelColor`,
+  SystemSubmitOverlayPick: `${SVC_PREFIX}.SystemService.SubmitOverlayPick`,
+  SystemSubmitOverlayPickAtCursor: `${SVC_PREFIX}.SystemService.SubmitOverlayPickAtCursor`,
+  SystemCancelOverlayPick: `${SVC_PREFIX}.SystemService.CancelOverlayPick`,
   SystemGetInputDiagnostics: `${SVC_PREFIX}.SystemService.GetInputDiagnostics`,
   SystemClearInputDiagnostics: `${SVC_PREFIX}.SystemService.ClearInputDiagnostics`,
 
@@ -93,8 +102,11 @@ export const BRIDGE_EVENTS = {
 
 export function isWailsRuntime(): boolean {
   if (typeof window === 'undefined') return false;
-  const w = window as unknown as { _wails?: unknown; wails?: unknown };
-  return Boolean(w._wails || w.wails);
+  const w = window as unknown as {
+    chrome?: { webview?: unknown };
+    webkit?: { messageHandlers?: { external?: unknown } };
+  };
+  return Boolean(w.chrome?.webview || w.webkit?.messageHandlers?.external);
 }
 
 // ── Stateful In-Memory Mock Backend (Browser Preview & Tests) ────────────────
@@ -435,6 +447,7 @@ let mockDiagnostics: InputDiagnosticEntry[] = [
 
 let mockClickerTimer: ReturnType<typeof setInterval> | null = null;
 let mockMacroTimer: ReturnType<typeof setInterval> | null = null;
+let mockArmedTimer: ReturnType<typeof setInterval> | null = null;
 
 function stopMockTimers(): void {
   if (mockClickerTimer) {
@@ -445,6 +458,42 @@ function stopMockTimers(): void {
     clearInterval(mockMacroTimer);
     mockMacroTimer = null;
   }
+  if (mockArmedTimer) {
+    clearInterval(mockArmedTimer);
+    mockArmedTimer = null;
+  }
+}
+
+function startMockClickerLoop(): EngineStatus {
+  stopMockTimers();
+  mockEngineStatus = {
+    ...mockEngineStatus,
+    state: 'running',
+    active_owner: 'Clicker',
+    live_cps: mockConfig.engine.target_cps,
+    run_clicks: 0,
+    paused_reason: '',
+    stop_reason: '',
+    armed_remaining_ms: 0,
+  };
+  emitMockEvent(BRIDGE_EVENTS.ClickerStatus, { ...mockEngineStatus });
+  mockClickerTimer = setInterval(() => {
+    const jitterFactor = 1 + ((Math.random() - 0.5) * mockConfig.engine.jitter_percent) / 100;
+    const cps = clampCps(mockConfig.engine.target_cps * jitterFactor);
+    const deltaClicks = Math.max(1, Math.round(cps * 0.2));
+    mockEngineStatus = {
+      ...mockEngineStatus,
+      live_cps: cps,
+      run_clicks: mockEngineStatus.run_clicks + deltaClicks,
+      session_clicks: mockEngineStatus.session_clicks + deltaClicks,
+      active_ms: mockEngineStatus.active_ms + 200,
+    };
+    mockConfig.stats.total_clicks += deltaClicks;
+    mockConfig.stats.total_active_ms += 200;
+    if (cps > mockConfig.stats.max_cps) mockConfig.stats.max_cps = cps;
+    emitMockEvent(BRIDGE_EVENTS.ClickerStatus, { ...mockEngineStatus });
+  }, 200);
+  return { ...mockEngineStatus };
 }
 
 async function callBackend<T>(methodName: string, args: unknown[], mockFn: () => T | Promise<T>): Promise<T> {
@@ -477,31 +526,55 @@ export function subscribeEvent<T>(eventName: string, handler: (payload: T) => vo
 export const ClickerAPI = {
   start(): Promise<EngineStatus> {
     return callBackend(SERVICE_METHODS.ClickerStart, [], () => {
+      if (mockMacroStatus.state === 'playing') {
+        throw new Error(
+          `cursor ownership conflict: "autoclicker" cannot acquire while held by "macro"`,
+        );
+      }
+      return startMockClickerLoop();
+    });
+  },
+
+  startFromGUI(): Promise<EngineStatus> {
+    return callBackend(SERVICE_METHODS.ClickerStartFromGUI, [], () => {
+      if (mockMacroStatus.state === 'playing') {
+        throw new Error(
+          `cursor ownership conflict: "autoclicker" cannot acquire while held by "macro"`,
+        );
+      }
+      const delayMs =
+        mockConfig.engine.position_mode === 'cursor'
+          ? Math.max(mockConfig.engine.gui_lock_ms, mockConfig.engine.start_delay_ms)
+          : mockConfig.engine.start_delay_ms;
+
+      if (delayMs <= 0) {
+        return startMockClickerLoop();
+      }
+
       stopMockTimers();
+      const startedAt = Date.now();
       mockEngineStatus = {
         ...mockEngineStatus,
-        state: 'running',
+        state: 'armed',
         active_owner: 'Clicker',
-        live_cps: mockConfig.engine.target_cps,
-        run_clicks: 0,
+        live_cps: 0,
+        paused_reason: mockConfig.engine.position_mode === 'cursor' ? 'gui_lock' : 'start_delay',
+        stop_reason: '',
+        armed_remaining_ms: delayMs,
       };
       emitMockEvent(BRIDGE_EVENTS.ClickerStatus, { ...mockEngineStatus });
-      mockClickerTimer = setInterval(() => {
-        const jitterFactor = 1 + ((Math.random() - 0.5) * mockConfig.engine.jitter_percent) / 100;
-        const cps = clampCps(mockConfig.engine.target_cps * jitterFactor);
-        const deltaClicks = Math.max(1, Math.round(cps * 0.2));
+      mockArmedTimer = setInterval(() => {
+        const remaining = delayMs - (Date.now() - startedAt);
+        if (remaining <= 0) {
+          startMockClickerLoop();
+          return;
+        }
         mockEngineStatus = {
           ...mockEngineStatus,
-          live_cps: cps,
-          run_clicks: mockEngineStatus.run_clicks + deltaClicks,
-          session_clicks: mockEngineStatus.session_clicks + deltaClicks,
-          active_ms: mockEngineStatus.active_ms + 200,
+          armed_remaining_ms: remaining,
         };
-        mockConfig.stats.total_clicks += deltaClicks;
-        mockConfig.stats.total_active_ms += 200;
-        if (cps > mockConfig.stats.max_cps) mockConfig.stats.max_cps = cps;
         emitMockEvent(BRIDGE_EVENTS.ClickerStatus, { ...mockEngineStatus });
-      }, 200);
+      }, 100);
       return { ...mockEngineStatus };
     });
   },
@@ -523,6 +596,9 @@ export const ClickerAPI = {
         state: 'idle',
         active_owner: 'Idle',
         live_cps: 0,
+        paused_reason: '',
+        stop_reason: 'user_stop',
+        armed_remaining_ms: 0,
       };
       emitMockEvent(BRIDGE_EVENTS.ClickerStatus, { ...mockEngineStatus });
       return { ...mockEngineStatus };
@@ -531,7 +607,21 @@ export const ClickerAPI = {
 
   toggle(): Promise<EngineStatus> {
     return callBackend(SERVICE_METHODS.ClickerToggle, [], () => {
-      return mockEngineStatus.state === 'running' ? ClickerAPI.stop() : ClickerAPI.start();
+      const active =
+        mockEngineStatus.state === 'running' ||
+        mockEngineStatus.state === 'armed' ||
+        mockEngineStatus.state === 'paused';
+      return active ? ClickerAPI.stop() : ClickerAPI.start();
+    });
+  },
+
+  toggleFromGUI(): Promise<EngineStatus> {
+    return callBackend(SERVICE_METHODS.ClickerToggleFromGUI, [], () => {
+      const active =
+        mockEngineStatus.state === 'running' ||
+        mockEngineStatus.state === 'armed' ||
+        mockEngineStatus.state === 'paused';
+      return active ? ClickerAPI.stop() : ClickerAPI.startFromGUI();
     });
   },
 
@@ -543,6 +633,9 @@ export const ClickerAPI = {
         state: 'stopped',
         active_owner: 'Idle',
         live_cps: 0,
+        paused_reason: '',
+        stop_reason: 'emergency_stop',
+        armed_remaining_ms: 0,
       };
       mockMacroStatus = {
         ...mockMacroStatus,
@@ -688,6 +781,14 @@ export const MacroAPI = {
 
   playFromStep(id: string, stepIndex: number): Promise<MacroRuntimeStatus> {
     return callBackend(SERVICE_METHODS.MacroPlayFromStep, [id, stepIndex], () => {
+      if (
+        (mockEngineStatus.state === 'running' || mockEngineStatus.state === 'armed') &&
+        mockEngineStatus.active_owner === 'Clicker'
+      ) {
+        throw new Error(
+          `cursor ownership conflict: "macro" cannot acquire while held by "autoclicker"`,
+        );
+      }
       stopMockTimers();
       const target = mockMacros.find((m) => m.id === id);
       if (!target || target.actions.length === 0) return { ...mockMacroStatus };
@@ -805,11 +906,27 @@ export const ConfigAPI = {
 
   updateHotkeys(hotkeys: HotkeysConfig): Promise<HotkeysConfig> {
     return callBackend(SERVICE_METHODS.ConfigUpdateHotkeys, [hotkeys], () => {
+      if (!hotkeys.emergency_stop || !hotkeys.emergency_stop.trim()) {
+        throw new Error('invalid emergency_stop hotkey: emergency_stop cannot be unbound');
+      }
       mockConfig = { ...mockConfig, hotkeys: structuredClone(hotkeys) };
       mockDiagnostics.unshift({
         timestamp: Date.now(),
         kind: 'hotkey',
         detail: `Updated bindings (Toggle: ${hotkeys.toggle}, Stop: ${hotkeys.emergency_stop})`,
+      });
+      emitMockEvent(BRIDGE_EVENTS.ConfigUpdated, structuredClone(mockConfig));
+      return structuredClone(mockConfig.hotkeys);
+    });
+  },
+
+  resetHotkeysToDefaults(): Promise<HotkeysConfig> {
+    return callBackend(SERVICE_METHODS.ConfigResetHotkeysToDefaults, [], () => {
+      mockConfig = { ...mockConfig, hotkeys: structuredClone(DEFAULT_CONFIG.hotkeys) };
+      mockDiagnostics.unshift({
+        timestamp: Date.now(),
+        kind: 'hotkey',
+        detail: 'Reset global hotkeys to safe defaults (Toggle: F6, E-Stop: Escape)',
       });
       emitMockEvent(BRIDGE_EVENTS.ConfigUpdated, structuredClone(mockConfig));
       return structuredClone(mockConfig.hotkeys);
@@ -968,7 +1085,16 @@ export const SystemAPI = {
     });
   },
 
-  pickCoordinates(): Promise<{ x: number; y: number }> {
+  getVirtualScreenBounds(): Promise<VirtualScreenBounds> {
+    return callBackend(SERVICE_METHODS.SystemGetVirtualScreenBounds, [], () => ({
+      x: 0,
+      y: 0,
+      width: typeof window !== 'undefined' ? window.screen.width : 1920,
+      height: typeof window !== 'undefined' ? window.screen.height : 1080,
+    }));
+  },
+
+  pickCoordinates(): Promise<Coordinates> {
     return callBackend(SERVICE_METHODS.SystemPickCoordinates, [], () => {
       const x = Math.round(400 + Math.random() * 1120);
       const y = Math.round(220 + Math.random() * 640);
@@ -989,6 +1115,25 @@ export const SystemAPI = {
       };
       emitMockEvent(BRIDGE_EVENTS.OverlayPicked, sample);
       return sample;
+    });
+  },
+
+  submitOverlayPick(x: number, y: number): Promise<void> {
+    return callBackend(SERVICE_METHODS.SystemSubmitOverlayPick, [x, y], () => {
+      emitMockEvent(BRIDGE_EVENTS.OverlayPicked, { x, y });
+      emitMockEvent(BRIDGE_EVENTS.OverlayMode, { mode: 'hidden' });
+    });
+  },
+
+  submitOverlayPickAtCursor(): Promise<void> {
+    return callBackend(SERVICE_METHODS.SystemSubmitOverlayPickAtCursor, [], () => {
+      emitMockEvent(BRIDGE_EVENTS.OverlayMode, { mode: 'hidden' });
+    });
+  },
+
+  cancelOverlayPick(): Promise<void> {
+    return callBackend(SERVICE_METHODS.SystemCancelOverlayPick, [], () => {
+      emitMockEvent(BRIDGE_EVENTS.OverlayMode, { mode: 'hidden' });
     });
   },
 
