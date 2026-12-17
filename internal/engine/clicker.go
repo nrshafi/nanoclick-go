@@ -32,6 +32,7 @@ const (
 	Idle ClickerState = iota
 	Running
 	Paused
+	Armed
 )
 
 // String returns the canonical lowercase state string.
@@ -41,6 +42,8 @@ func (s ClickerState) String() string {
 		return "running"
 	case Paused:
 		return "paused"
+	case Armed:
+		return "armed"
 	default:
 		return "idle"
 	}
@@ -53,6 +56,8 @@ func (s ClickerState) StatusText() string {
 		return "RUNNING"
 	case Paused:
 		return "WORK MODE (PAUSED)"
+	case Armed:
+		return "ARMED"
 	default:
 		return "IDLE"
 	}
@@ -63,17 +68,26 @@ func (s ClickerState) MarshalJSON() ([]byte, error) {
 	return json.Marshal(s.String())
 }
 
+// StartOptions customizes how Engine.StartWithOptions launches a run.
+type StartOptions struct {
+	// FromGUI enforces GUILockMS self-click protection when position_mode == "cursor".
+	FromGUI bool
+}
+
 // StatusUpdate is the live telemetry payload emitted to the Wails v3 service layer.
 type StatusUpdate struct {
-	Active       bool    `json:"active"`
-	State        string  `json:"state"`
-	Mode         string  `json:"mode"`
-	ClicksDone   uint64  `json:"clicks_done"`
-	CPS          float64 `json:"cps"`
-	StatusText   string  `json:"status_text"`
-	ActivePreset string  `json:"active_preset"`
-	StopReason   string  `json:"stop_reason"`
-	Owner        string  `json:"owner"`
+	Active           bool    `json:"active"`
+	State            string  `json:"state"`
+	Mode             string  `json:"mode"`
+	ClicksDone       uint64  `json:"clicks_done"`
+	CPS              float64 `json:"cps"`
+	StatusText       string  `json:"status_text"`
+	ActivePreset     string  `json:"active_preset"`
+	StopReason       string  `json:"stop_reason"`
+	PausedReason     string  `json:"paused_reason,omitempty"`
+	ArmedRemainingMS uint64  `json:"armed_remaining_ms,omitempty"`
+	UIPIBlocked      bool    `json:"uipi_blocked,omitempty"`
+	Owner            string  `json:"owner"`
 }
 
 // ClickRippleEvent is emitted on each click so the transparent overlay can render a ripple.
@@ -98,18 +112,23 @@ type Engine struct {
 	OnStatus func(StatusUpdate)
 	OnRipple func(ClickRippleEvent)
 
-	mu           sync.Mutex
-	state        ClickerState
-	mode         string
-	activePreset string
-	stopReason   string
-	clicksDone   uint64
-	runGen       uint64
-	cancel       context.CancelFunc
-	workerDone   chan struct{}
+	mu                sync.Mutex
+	state             ClickerState
+	mode              string
+	activeCfg         config.EngineConfig
+	activePreset      string
+	stopReason        string
+	guardPausedReason string
+	armedRemainingMS  uint64
+	uipiBlocked       bool
+	clicksDone        uint64
+	runGen            uint64
+	cancel            context.CancelFunc
+	workerDone        chan struct{}
 
-	diagMu   sync.Mutex
-	diagRing []string
+	diagMu    sync.Mutex
+	diagRing  []string
+	cfgNotify chan struct{}
 }
 
 // NewEngine constructs a Precision Click Engine wired to the platform backend and guards.
@@ -138,6 +157,7 @@ func NewEngine(
 		state:       Idle,
 		mode:        "autoclicker",
 		diagRing:    make([]string, 0, diagRingCapacity),
+		cfgNotify:   make(chan struct{}, 1),
 	}
 }
 
@@ -163,6 +183,41 @@ func (e *Engine) State() ClickerState {
 	return e.state
 }
 
+// UpdateConfig applies an updated EngineConfig immediately to any active worker run
+// and wakes any inter-click wait sleep so new CPS/button settings take effect right away.
+func (e *Engine) UpdateConfig(cfg config.EngineConfig) {
+	cp := cloneEngineConfig(cfg)
+	e.mu.Lock()
+	e.activeCfg = cp
+	e.mu.Unlock()
+	select {
+	case e.cfgNotify <- struct{}{}:
+	default:
+	}
+}
+
+func (e *Engine) currentConfig() config.EngineConfig {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.activeCfg
+}
+
+// IsUIPIBlocked reports whether the engine recently had SendInput rejected (e.g. elevated target window).
+func (e *Engine) IsUIPIBlocked() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.uipiBlocked
+}
+
+func cloneEngineConfig(cfg config.EngineConfig) config.EngineConfig {
+	if len(cfg.SequencePoints) > 0 {
+		pts := make([]config.SequencePoint, len(cfg.SequencePoints))
+		copy(pts, cfg.SequencePoints)
+		cfg.SequencePoints = pts
+	}
+	return cfg
+}
+
 // Status returns a snapshot of the current engine status.
 func (e *Engine) Status() StatusUpdate {
 	e.mu.Lock()
@@ -171,18 +226,35 @@ func (e *Engine) Status() StatusUpdate {
 	clicks := e.clicksDone
 	preset := e.activePreset
 	reason := e.stopReason
+	guardReason := e.guardPausedReason
+	armedRem := e.armedRemainingMS
+	uipi := e.uipiBlocked
 	e.mu.Unlock()
 
+	effectiveState := st
+	pausedReason := ""
+	if st == Running && guardReason != "" {
+		effectiveState = Paused
+		pausedReason = guardReason
+	} else if st == Armed {
+		pausedReason = guardReason
+	} else if st == Paused {
+		pausedReason = reason
+	}
+
 	return StatusUpdate{
-		Active:       st == Running,
-		State:        st.String(),
-		Mode:         mode,
-		ClicksDone:   clicks,
-		CPS:          e.stats.LiveCPS(time.Now()),
-		StatusText:   st.StatusText(),
-		ActivePreset: preset,
-		StopReason:   reason,
-		Owner:        e.ownerLock.Owner(),
+		Active:           effectiveState == Running,
+		State:            effectiveState.String(),
+		Mode:             mode,
+		ClicksDone:       clicks,
+		CPS:              e.stats.LiveCPS(time.Now()),
+		StatusText:       effectiveState.StatusText(),
+		ActivePreset:     preset,
+		StopReason:       reason,
+		PausedReason:     pausedReason,
+		ArmedRemainingMS: armedRem,
+		UIPIBlocked:      uipi,
+		Owner:            e.ownerLock.Owner(),
 	}
 }
 
@@ -212,6 +284,11 @@ func (e *Engine) pushDiag(entry string) {
 // Start launches the precision clicker worker with cfg and an optional preset name.
 // Enforces CursorOwnerLock (returns *guard.OwnerConflictError if macro playback holds the cursor).
 func (e *Engine) Start(cfg config.EngineConfig, presetName string) error {
+	return e.StartWithOptions(cfg, presetName, StartOptions{})
+}
+
+// StartWithOptions launches the precision clicker worker with explicit start options (e.g. FromGUI).
+func (e *Engine) StartWithOptions(cfg config.EngineConfig, presetName string, opts StartOptions) error {
 	if e.backend == nil {
 		return ErrNilBackend
 	}
@@ -239,9 +316,29 @@ func (e *Engine) Start(cfg config.EngineConfig, presetName string) error {
 		}
 	}
 
-	// Arm FocusGuard with the current foreground application if enabled.
-	if e.focusGuard != nil && e.focusGuard.IsEnabled() {
-		if fg, err := e.backend.GetForegroundApp(); err == nil && strings.TrimSpace(fg.ExeName) != "" {
+	posMode := normalizeEnginePositionMode(cfg.PositionMode)
+	applyGUILock := false
+	if posMode == "cursor" && cfg.GUILockMS > 0 {
+		if opts.FromGUI {
+			applyGUILock = true
+		} else if fg, err := e.backend.GetForegroundApp(); err == nil && platform.IsOwnExe(fg.ExeName) {
+			applyGUILock = true
+		}
+	}
+
+	armDelayMS := cfg.StartDelayMS
+	armReason := ""
+	if armDelayMS > 0 {
+		armReason = "start_delay"
+	}
+	if applyGUILock && cfg.GUILockMS > armDelayMS {
+		armDelayMS = cfg.GUILockMS
+		armReason = "gui_lock"
+	}
+
+	// Arm FocusGuard with the current foreground application if enabled and not waiting on GUI lock.
+	if e.focusGuard != nil && e.focusGuard.IsEnabled() && !applyGUILock {
+		if fg, err := e.backend.GetForegroundApp(); err == nil && strings.TrimSpace(fg.ExeName) != "" && !platform.IsOwnExe(fg.ExeName) {
 			e.focusGuard.Arm(fg.ExeName)
 		}
 	}
@@ -249,14 +346,23 @@ func (e *Engine) Start(cfg config.EngineConfig, presetName string) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 
+	initialState := Running
+	if armDelayMS > 0 {
+		initialState = Armed
+	}
+
 	e.mu.Lock()
 	e.runGen++
 	gen := e.runGen
 	e.cancel = cancel
 	e.workerDone = done
-	e.state = Running
+	e.activeCfg = cloneEngineConfig(cfg)
+	e.state = initialState
 	e.activePreset = presetName
 	e.stopReason = ""
+	e.guardPausedReason = armReason
+	e.armedRemainingMS = armDelayMS
+	e.uipiBlocked = false
 	e.clicksDone = 0
 	e.bio.Reset()
 	e.mu.Unlock()
@@ -265,7 +371,7 @@ func (e *Engine) Start(cfg config.EngineConfig, presetName string) error {
 	e.stats.Tick(true, 0, 0, nowMS)
 	e.emitStatus()
 
-	go e.runWorker(ctx, gen, cfg, done)
+	go e.runWorker(ctx, gen, armDelayMS, armReason, applyGUILock, done)
 	return nil
 }
 
@@ -387,7 +493,7 @@ func (e *Engine) emitRipple(x, y int32, btn platform.MouseButton) {
 	})
 }
 
-func (e *Engine) runWorker(ctx context.Context, gen uint64, cfg config.EngineConfig, done chan struct{}) {
+func (e *Engine) runWorker(ctx context.Context, gen uint64, armDelayMS uint64, armReason string, applyGUILock bool, done chan struct{}) {
 	var localStopReason string
 	var clicksDone uint64
 	buttonHeld := false
@@ -408,6 +514,8 @@ func (e *Engine) runWorker(ctx context.Context, gen uint64, cfg config.EngineCon
 			e.state = Idle
 			e.cancel = nil
 			e.workerDone = nil
+			e.guardPausedReason = ""
+			e.armedRemainingMS = 0
 			if e.stopReason == "" && localStopReason != "" {
 				e.stopReason = localStopReason
 			}
@@ -427,19 +535,80 @@ func (e *Engine) runWorker(ctx context.Context, gen uint64, cfg config.EngineCon
 		}
 	}()
 
-	// Optional start delay before clicking begins.
-	if cfg.StartDelayMS > 0 {
-		if !e.sleepInterruptible(ctx, time.Duration(cfg.StartDelayMS)*time.Millisecond) {
-			return
+	setGuardPause := func(reason string, uipi bool) {
+		changed := false
+		e.mu.Lock()
+		if e.runGen == gen {
+			if e.guardPausedReason != reason || e.uipiBlocked != uipi {
+				e.guardPausedReason = reason
+				e.uipiBlocked = uipi
+				changed = true
+			}
+		}
+		e.mu.Unlock()
+		if changed {
+			e.emitStatus()
 		}
 	}
 
-	// Resolve effective stop deadline and click limit.
-	deadline, hasDeadline, deadlineReason := resolveStopDeadline(cfg, time.Now())
-	clickLimit := resolveClickLimit(cfg)
-	btn := platform.ParseMouseButton(cfg.Button)
-	clickType := strings.ToLower(strings.TrimSpace(cfg.ClickType))
-	posMode := normalizeEnginePositionMode(cfg.PositionMode)
+	// Optional arming countdown (StartDelayMS and/or GUILockMS self-click protection).
+	if armDelayMS > 0 {
+		armDeadline := time.Now().Add(time.Duration(armDelayMS) * time.Millisecond)
+		lastEmit := time.Now()
+		for {
+			if ctx.Err() != nil {
+				return
+			}
+			if e.backend.IsSecureDesktopActive() {
+				localStopReason = "secure_desktop"
+				return
+			}
+			rem := time.Until(armDeadline)
+			if rem <= 0 {
+				break
+			}
+			step := rem
+			if step > secureDesktopCheckStep {
+				step = secureDesktopCheckStep
+			}
+			if !e.sleepInterruptible(ctx, step) {
+				return
+			}
+			now := time.Now()
+			if now.Sub(lastEmit) >= statusEmitInterval {
+				remMS := uint64(0)
+				if r := time.Until(armDeadline); r > 0 {
+					remMS = uint64(r.Milliseconds())
+				}
+				e.mu.Lock()
+				if e.runGen == gen {
+					e.armedRemainingMS = remMS
+				}
+				e.mu.Unlock()
+				e.emitStatus()
+				lastEmit = now
+			}
+		}
+		e.mu.Lock()
+		if e.runGen == gen {
+			e.state = Running
+			e.armedRemainingMS = 0
+			e.guardPausedReason = ""
+		}
+		e.mu.Unlock()
+
+		// Arm FocusGuard after GUI lock finishes so it captures the user's target app.
+		if applyGUILock && e.focusGuard != nil && e.focusGuard.IsEnabled() {
+			if fg, err := e.backend.GetForegroundApp(); err == nil && strings.TrimSpace(fg.ExeName) != "" && !platform.IsOwnExe(fg.ExeName) {
+				e.focusGuard.Arm(fg.ExeName)
+			}
+		}
+		e.emitStatus()
+	}
+
+	// Resolve effective stop deadline from initial config.
+	initialCfg := e.currentConfig()
+	deadline, hasDeadline, deadlineReason := resolveStopDeadline(initialCfg, time.Now())
 
 	lastStatusEmit := time.Now()
 	seqIdx := 0
@@ -449,6 +618,14 @@ func (e *Engine) runWorker(ctx context.Context, gen uint64, cfg config.EngineCon
 		if ctx.Err() != nil {
 			return
 		}
+
+		// Read the latest EngineConfig each iteration so live CPS, jitter, button,
+		// click type, position mode, and preset updates take effect immediately.
+		cfg := e.currentConfig()
+		clickLimit := resolveClickLimit(cfg)
+		btn := platform.ParseMouseButton(cfg.Button)
+		clickType := strings.ToLower(strings.TrimSpace(cfg.ClickType))
+		posMode := normalizeEnginePositionMode(cfg.PositionMode)
 
 		// Highest safety priority: immediately release held buttons and stop on secure desktop (UAC / Lock Screen).
 		if e.backend.IsSecureDesktopActive() {
@@ -484,6 +661,7 @@ func (e *Engine) runWorker(ctx context.Context, gen uint64, cfg config.EngineCon
 				e.pushDiag("veto=typing_guard")
 				lastGuardVeto = "typing_guard"
 			}
+			setGuardPause("typing_guard", false)
 			if !e.sleepInterruptible(ctx, guardPollSleepInterval) {
 				return
 			}
@@ -499,6 +677,7 @@ func (e *Engine) runWorker(ctx context.Context, gen uint64, cfg config.EngineCon
 						e.pushDiag("veto=focus_guard exe=" + fg.ExeName)
 						lastGuardVeto = "focus_guard"
 					}
+					setGuardPause("focus_guard", false)
 					if !e.sleepInterruptible(ctx, guardPollSleepInterval) {
 						return
 					}
@@ -509,6 +688,7 @@ func (e *Engine) runWorker(ctx context.Context, gen uint64, cfg config.EngineCon
 						e.pushDiag("veto=app_filter exe=" + fg.ExeName)
 						lastGuardVeto = "app_filter"
 					}
+					setGuardPause("app_filter", false)
 					if !e.sleepInterruptible(ctx, guardPollSleepInterval) {
 						return
 					}
@@ -516,7 +696,10 @@ func (e *Engine) runWorker(ctx context.Context, gen uint64, cfg config.EngineCon
 				}
 			}
 		}
-		lastGuardVeto = ""
+		if lastGuardVeto != "" && lastGuardVeto != "uipi_blocked" {
+			lastGuardVeto = ""
+			setGuardPause("", false)
+		}
 
 		// Compute spatial jitter offset and position cursor.
 		e.mu.Lock()
@@ -570,24 +753,43 @@ func (e *Engine) runWorker(ctx context.Context, gen uint64, cfg config.EngineCon
 		}
 
 		// Execute the click according to ClickType.
+		var sendErr error
 		switch clickType {
 		case "double":
-			_ = e.backend.SendMouseClick(btn, 2)
+			sendErr = e.backend.SendMouseClick(btn, 2)
 		case "hold":
-			_ = e.backend.SendMouseDown(btn)
-			buttonHeld = true
-			if !e.sleepCheckingSecureDesktop(ctx, timing.HoldDuration) {
-				_ = e.backend.ReleaseAllButtons()
-				buttonHeld = false
-				if e.backend.IsSecureDesktopActive() {
-					localStopReason = "secure_desktop"
+			sendErr = e.backend.SendMouseDown(btn)
+			if sendErr == nil {
+				buttonHeld = true
+				if !e.sleepCheckingSecureDesktop(ctx, timing.HoldDuration) {
+					_ = e.backend.ReleaseAllButtons()
+					buttonHeld = false
+					if e.backend.IsSecureDesktopActive() {
+						localStopReason = "secure_desktop"
+					}
+					return
 				}
+				_ = e.backend.SendMouseUp(btn)
+				buttonHeld = false
+			}
+		default:
+			sendErr = e.backend.SendMouseClick(btn, 1)
+		}
+
+		if sendErr != nil {
+			if lastGuardVeto != "uipi_blocked" {
+				e.pushDiag("veto=uipi_blocked err=" + sendErr.Error())
+				lastGuardVeto = "uipi_blocked"
+			}
+			setGuardPause("uipi_blocked", true)
+			if !e.sleepInterruptible(ctx, guardPollSleepInterval) {
 				return
 			}
-			_ = e.backend.SendMouseUp(btn)
-			buttonHeld = false
-		default:
-			_ = e.backend.SendMouseClick(btn, 1)
+			continue
+		}
+		if lastGuardVeto == "uipi_blocked" {
+			lastGuardVeto = ""
+			setGuardPause("", false)
 		}
 
 		now := time.Now()
@@ -634,7 +836,7 @@ func (e *Engine) runWorker(ctx context.Context, gen uint64, cfg config.EngineCon
 			}
 		}
 
-		if !e.sleepCheckingSecureDesktop(ctx, waitDur) {
+		if !e.sleepWaitInterval(ctx, waitDur) {
 			if e.backend.IsSecureDesktopActive() {
 				_ = e.backend.ReleaseAllButtons()
 				localStopReason = "secure_desktop"
@@ -685,6 +887,42 @@ func (e *Engine) sleepCheckingSecureDesktop(ctx context.Context, d time.Duration
 		}
 		if !e.sleepInterruptible(ctx, step) {
 			return false
+		}
+		if e.backend.IsSecureDesktopActive() {
+			return false
+		}
+		remaining -= step
+	}
+	return true
+}
+
+// sleepWaitInterval sleeps for up to d while checking for context cancellation,
+// secure desktop activation, and live UpdateConfig notifications (which wake early
+// so speed/config changes take effect immediately without waiting out a slow interval).
+func (e *Engine) sleepWaitInterval(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil && !e.backend.IsSecureDesktopActive()
+	}
+	// Drain any stale config notification before starting the wait.
+	select {
+	case <-e.cfgNotify:
+	default:
+	}
+	remaining := d
+	for remaining > 0 {
+		step := remaining
+		if step > secureDesktopCheckStep {
+			step = secureDesktopCheckStep
+		}
+		timer := time.NewTimer(step)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-e.cfgNotify:
+			timer.Stop()
+			return !e.backend.IsSecureDesktopActive()
+		case <-timer.C:
 		}
 		if e.backend.IsSecureDesktopActive() {
 			return false

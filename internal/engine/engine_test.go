@@ -500,3 +500,100 @@ func TestStatsAggregatorCoalescingAndHistory(t *testing.T) {
 		t.Fatalf("expected 1 finalized session record with 50 clicks, got %+v", snap.History)
 	}
 }
+
+func TestEngineLiveUpdateConfigMidRun(t *testing.T) {
+	mock := platform.NewMockBackend()
+	eng := NewEngine(mock, nil, nil, nil, nil, nil)
+
+	cfg := config.DefaultEngineConfig()
+	cfg.TargetCPS = 10
+	cfg.JitterPercent = 0
+	cfg.Button = "left"
+
+	if err := eng.Start(cfg, ""); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	waitUntil(t, time.Second, func() bool { return len(mock.Actions()) >= 1 }, "initial left click")
+
+	// Live-update to right button at high CPS without restarting.
+	cfg.Button = "right"
+	cfg.TargetCPS = 120
+	eng.UpdateConfig(cfg)
+
+	waitUntil(t, time.Second, func() bool {
+		for _, a := range mock.Actions() {
+			if a.Type == "mouse_click" && a.Button == platform.MouseRight {
+				return true
+			}
+		}
+		return false
+	}, "live switched right click")
+	eng.Stop("done")
+}
+
+func TestEngineGUILockMSAndStructuredPauseReasons(t *testing.T) {
+	// 1. GUILockMS enforces armed state before clicking when started from GUI.
+	mock := platform.NewMockBackend()
+	eng := NewEngine(mock, nil, nil, nil, nil, nil)
+
+	cfg := config.DefaultEngineConfig()
+	cfg.TargetCPS = 100
+	cfg.JitterPercent = 0
+	cfg.PositionMode = "cursor"
+	cfg.GUILockMS = 100
+	cfg.StartDelayMS = 0
+
+	if err := eng.StartWithOptions(cfg, "", StartOptions{FromGUI: true}); err != nil {
+		t.Fatalf("StartWithOptions failed: %v", err)
+	}
+	st := eng.Status()
+	if st.State != "armed" || st.PausedReason != "gui_lock" {
+		t.Fatalf("expected armed/gui_lock, got state=%q paused_reason=%q", st.State, st.PausedReason)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if len(mock.Actions()) != 0 {
+		t.Fatalf("expected 0 clicks during GUILockMS window, got %d", len(mock.Actions()))
+	}
+	waitUntil(t, time.Second, func() bool { return len(mock.Actions()) >= 1 }, "clicks after GUILockMS")
+	eng.Stop("done")
+
+	// 2. TypingGuard surfaces state="paused" and paused_reason="typing_guard".
+	mock.ResetActions()
+	tg := guard.NewTypingGuard(400, nil)
+	tg.Note()
+	eng2 := NewEngine(mock, nil, tg, nil, nil, nil)
+	if err := eng2.Start(cfg, ""); err != nil {
+		t.Fatalf("Start with TypingGuard failed: %v", err)
+	}
+	waitUntil(t, time.Second, func() bool {
+		s := eng2.Status()
+		return s.State == "paused" && s.PausedReason == "typing_guard"
+	}, "typing_guard paused_reason")
+	tg.Disarm()
+	waitUntil(t, time.Second, func() bool {
+		s := eng2.Status()
+		return s.State == "running" && s.PausedReason == ""
+	}, "resume after typing_guard disarm")
+	eng2.Stop("done")
+
+	// 3. UIPI SendInput rejection surfaces paused_reason="uipi_blocked" and recovers cleanly.
+	mock.ResetActions()
+	mock.SetSendError(errors.New("SendInput(mouse) rejected (possible UIPI restriction)"))
+	eng3 := NewEngine(mock, nil, nil, nil, nil, nil)
+	if err := eng3.Start(cfg, ""); err != nil {
+		t.Fatalf("Start with UIPI error failed: %v", err)
+	}
+	waitUntil(t, time.Second, func() bool {
+		s := eng3.Status()
+		return s.State == "paused" && s.PausedReason == "uipi_blocked" && s.UIPIBlocked
+	}, "uipi_blocked paused_reason")
+	if eng3.Status().ClicksDone != 0 {
+		t.Fatalf("expected 0 ClicksDone while UIPI blocked, got %d", eng3.Status().ClicksDone)
+	}
+	mock.SetSendError(nil)
+	waitUntil(t, time.Second, func() bool {
+		s := eng3.Status()
+		return s.State == "running" && !s.UIPIBlocked && s.ClicksDone >= 1
+	}, "recover after UIPI cleared")
+	eng3.Stop("done")
+}
