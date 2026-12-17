@@ -1,51 +1,99 @@
 @import "tailwindcss";
 
+/* ==========================================================================
+   NanoClick Go Design Tokens (AGENTS.md Hard Invariant #5)
+   Strict dark-slate surfaces, 1px structural borders, steel-blue accent,
+   WCAG AA+ contrast, tabular numerals, zero neon/bloom/glassmorphism slop.
+   ========================================================================== */
+
 :root,
 [data-theme="dark"] {
-  --bg-base: #0c0d10;
-  --bg-elevated: #13151a;
-  --bg-hover: #1a1d24;
-  --bg-inset: #090a0d;
-  --bg-active-row: rgba(59, 130, 246, 0.12);
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
-  --text-primary: #f3f4f6;
-  --text-secondary: #9ca3af;
-  --text-muted: #6b7280;
+  --bg-base: #0f172a;
+  --bg-elevated: #1e293b;
+  --bg-hover: #273449;
+  --bg-inset: #0b1120;
+
+  --border-subtle: rgba(148, 163, 184, 0.16);
+  --border-strong: #334155;
+
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+
   --accent: #3b82f6;
-  --accent-muted: rgba(59, 130, 246, 0.14);
-  --accent-border: rgba(59, 130, 246, 0.35);
+  --accent-hover: #2563eb;
+  --accent-text: #93c5fd;
+  --accent-muted: color-mix(in srgb, var(--accent) 14%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 38%, transparent);
+  --bg-active-row: color-mix(in srgb, var(--accent) 14%, transparent);
+  --focus-ring: color-mix(in srgb, var(--accent) 85%, #ffffff);
+
   --semantic-active: #10b981;
+  --semantic-active-text: #34d399;
   --semantic-active-muted: rgba(16, 185, 129, 0.14);
+  --semantic-active-border: rgba(16, 185, 129, 0.34);
+
   --semantic-warn: #f59e0b;
+  --semantic-warn-text: #fbbf24;
   --semantic-warn-muted: rgba(245, 158, 11, 0.14);
+  --semantic-warn-border: rgba(245, 158, 11, 0.36);
+
   --semantic-danger: #ef4444;
+  --semantic-danger-text: #f87171;
   --semantic-danger-muted: rgba(239, 68, 68, 0.14);
+  --semantic-danger-border: rgba(239, 68, 68, 0.38);
+
+  --rail-width: 208px;
+  --rail-collapsed-width: 60px;
+  --topbar-height: 48px;
+  --motion-fast: 120ms;
+  --motion-ease: cubic-bezier(0.2, 0, 0, 1);
+
   color-scheme: dark;
 }
 
 [data-theme="light"] {
-  --bg-base: #fafafa;
+  --bg-base: #f8fafc;
   --bg-elevated: #ffffff;
-  --bg-hover: #f1f3f5;
-  --bg-inset: #f4f5f7;
-  --bg-active-row: rgba(59, 130, 246, 0.09);
-  --border-subtle: rgba(0, 0, 0, 0.08);
-  --border-strong: rgba(0, 0, 0, 0.14);
-  --text-primary: #111827;
-  --text-secondary: #4b5563;
-  --text-muted: #6b7280;
-  --accent: #3b82f6;
-  --accent-muted: rgba(59, 130, 246, 0.10);
-  --accent-border: rgba(59, 130, 246, 0.32);
-  --semantic-active: #10b981;
-  --semantic-active-muted: rgba(16, 185, 129, 0.12);
-  --semantic-warn: #f59e0b;
-  --semantic-warn-muted: rgba(245, 158, 11, 0.12);
-  --semantic-danger: #ef4444;
-  --semantic-danger-muted: rgba(239, 68, 68, 0.10);
+  --bg-hover: #e2e8f0;
+  --bg-inset: #f1f5f9;
+
+  --border-subtle: rgba(15, 23, 42, 0.10);
+  --border-strong: #cbd5e1;
+
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #475569;
+
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-text: #1d4ed8;
+  --accent-muted: color-mix(in srgb, var(--accent) 10%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 32%, transparent);
+  --bg-active-row: color-mix(in srgb, var(--accent) 10%, transparent);
+  --focus-ring: var(--accent);
+
+  --semantic-active: #059669;
+  --semantic-active-text: #047857;
+  --semantic-active-muted: rgba(5, 150, 105, 0.10);
+  --semantic-active-border: rgba(5, 150, 105, 0.28);
+
+  --semantic-warn: #d97706;
+  --semantic-warn-text: #b45309;
+  --semantic-warn-muted: rgba(217, 119, 6, 0.10);
+  --semantic-warn-border: rgba(217, 119, 6, 0.30);
+
+  --semantic-danger: #dc2626;
+  --semantic-danger-text: #b91c1c;
+  --semantic-danger-muted: rgba(220, 38, 38, 0.10);
+  --semantic-danger-border: rgba(220, 38, 38, 0.30);
+
   color-scheme: light;
 }
+
+/* ==========================================================================
+   Base Reset & Typography
+   ========================================================================== */
 
 * {
   box-sizing: border-box;
@@ -65,6 +113,7 @@ body {
   color: var(--text-primary);
   font-size: 13px;
   line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
 }
 
 .font-mono-tabular {
@@ -72,7 +121,48 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Precision hairline surfaces */
+/* ==========================================================================
+   Keyboard Accessibility: Global Focus-Visible Ring
+   ========================================================================== */
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible,
+[role="switch"]:focus-visible,
+[role="radio"]:focus-visible,
+[role="tab"]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+button:focus:not(:focus-visible),
+a:focus:not(:focus-visible),
+input:focus:not(:focus-visible),
+select:focus:not(:focus-visible),
+textarea:focus:not(:focus-visible),
+[role="switch"]:focus:not(:focus-visible),
+[role="radio"]:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* Composite inset input wrapper delegates focus ring to container */
+.nc-input-well:focus-within {
+  border-color: var(--accent);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.nc-input-well input:focus-visible {
+  outline: none;
+}
+
+/* ==========================================================================
+   Precision Hairline Surfaces (Max 2-Level Hierarchy)
+   ========================================================================== */
+
 .surface-base {
   background-color: var(--bg-base);
 }
@@ -84,7 +174,11 @@ body {
 
 .surface-inset {
   background-color: var(--bg-inset);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-strong);
+}
+
+.hairline-t {
+  border-top: 1px solid var(--border-subtle);
 }
 
 .hairline-b {
@@ -95,15 +189,353 @@ body {
   border-right: 1px solid var(--border-subtle);
 }
 
-.hairline-t {
-  border-top: 1px solid var(--border-subtle);
+.hairline-l {
+  border-left: 1px solid var(--border-subtle);
 }
 
 .hairline-all {
   border: 1px solid var(--border-subtle);
 }
 
-/* Range slider precision styling */
+/* ==========================================================================
+   Shell & Collapsible Navigation Rail (<= 1023px / <= 900px compact)
+   ========================================================================== */
+
+.nav-rail {
+  width: var(--rail-width);
+  min-width: var(--rail-width);
+  overflow: hidden;
+  background-color: var(--bg-base);
+  border-right: 1px solid var(--border-strong);
+  transition: width var(--motion-fast) var(--motion-ease),
+              min-width var(--motion-fast) var(--motion-ease);
+}
+
+.nav-rail .nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  transition: background-color var(--motion-fast) var(--motion-ease),
+              color var(--motion-fast) var(--motion-ease);
+}
+
+.nav-rail .nav-item:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.nav-rail .nav-item[aria-current="page"] {
+  background-color: var(--bg-active-row);
+  color: var(--text-primary);
+  border: 1px solid var(--accent-border);
+}
+
+.nav-rail[data-collapsed="true"] {
+  width: var(--rail-collapsed-width);
+  min-width: var(--rail-collapsed-width);
+}
+
+.nav-rail[data-collapsed="true"] .nav-label,
+.nav-rail[data-collapsed="true"] .nav-footer-text,
+.nav-rail[data-collapsed="true"] .nav-brand-icon,
+.nav-rail[data-collapsed="true"] > div:first-child > div:first-child {
+  display: none;
+}
+
+.nav-rail[data-collapsed="true"] .nav-header,
+.nav-rail[data-collapsed="true"] > div:first-child {
+  justify-content: center;
+  padding-left: 0;
+  padding-right: 0;
+  gap: 0;
+}
+
+.nav-rail[data-collapsed="true"] > div:last-child > div:last-child {
+  justify-content: center;
+}
+
+.nav-rail[data-collapsed="true"] .nav-item {
+  justify-content: center;
+  padding: 8px;
+}
+
+@media (max-width: 1023px) {
+  .nav-rail:not([data-collapsed="false"]) {
+    width: var(--rail-collapsed-width);
+    min-width: var(--rail-collapsed-width);
+  }
+
+  .nav-rail:not([data-collapsed="false"]) .nav-label,
+  .nav-rail:not([data-collapsed="false"]) .nav-footer-text,
+  .nav-rail:not([data-collapsed="false"]) .nav-brand-icon,
+  .nav-rail:not([data-collapsed="false"]) > div:first-child > div:first-child {
+    display: none;
+  }
+
+  .nav-rail:not([data-collapsed="false"]) .nav-header,
+  .nav-rail:not([data-collapsed="false"]) > div:first-child {
+    justify-content: center;
+    padding-left: 0;
+    padding-right: 0;
+    gap: 0;
+  }
+
+  .nav-rail:not([data-collapsed="false"]) > div:last-child > div:last-child {
+    justify-content: center;
+  }
+
+  .nav-rail:not([data-collapsed="false"]) .nav-item {
+    justify-content: center;
+    padding: 8px;
+  }
+}
+
+.command-bar {
+  height: var(--topbar-height);
+  min-height: var(--topbar-height);
+  background-color: var(--bg-elevated);
+  border-bottom: 1px solid var(--border-strong);
+}
+
+/* ==========================================================================
+   Reusable Component Primitives
+   ========================================================================== */
+
+/* Status Pill */
+.nc-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 9999px;
+  border: 1px solid var(--border-subtle);
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+/* Keycap Badge (<kbd>) */
+.nc-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-inset);
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* Key Capture Pill */
+.nc-key-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-inset);
+  color: var(--text-primary);
+  padding: 4px 10px;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--motion-ease),
+              border-color var(--motion-fast) var(--motion-ease),
+              color var(--motion-fast) var(--motion-ease);
+}
+
+.nc-key-pill:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+}
+
+.nc-key-pill--capturing {
+  border-color: var(--accent);
+  background-color: var(--accent-muted);
+  color: var(--accent-text);
+}
+
+.nc-key-pill--conflict {
+  border-color: var(--semantic-warn);
+  background-color: var(--semantic-warn-muted);
+  color: var(--semantic-warn-text);
+}
+
+/* 2-Step Confirm Button */
+.nc-confirm-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--motion-ease),
+              border-color var(--motion-fast) var(--motion-ease),
+              color var(--motion-fast) var(--motion-ease);
+}
+
+.nc-confirm-btn--armed {
+  border-color: var(--semantic-danger);
+  background-color: var(--semantic-danger);
+  color: #ffffff;
+}
+
+.nc-confirm-btn--armed:hover:not(:disabled) {
+  background-color: #dc2626;
+}
+
+/* Inline Banner */
+.nc-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  padding: 10px 12px;
+  font-size: 12px;
+}
+
+/* Toast Stack (non-blocking bottom-right) */
+.nc-toast-stack {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(360px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+@keyframes nc-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.nc-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+  padding: 10px 12px;
+  font-size: 12px;
+  animation: nc-toast-in 140ms var(--motion-ease) forwards;
+}
+
+/* Empty State */
+.nc-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  border-radius: 6px;
+  border: 1px dashed var(--border-strong);
+  background-color: var(--bg-inset);
+  color: var(--text-muted);
+}
+
+/* ==========================================================================
+   Click Test Pad, Floating HUD & Multi-Monitor Overlay
+   ========================================================================== */
+
+.nc-test-pad {
+  border-radius: 6px;
+  border: 1px dashed var(--border-strong);
+  background-color: var(--bg-inset);
+  color: var(--text-secondary);
+  user-select: none;
+  cursor: crosshair;
+  transition: border-color 80ms var(--motion-ease),
+              background-color 80ms var(--motion-ease);
+}
+
+.nc-test-pad:hover {
+  border-color: var(--accent-border);
+}
+
+.nc-test-pad--hit {
+  border-style: solid;
+  border-color: var(--accent);
+  background-color: var(--accent-muted);
+}
+
+.nc-hud-card {
+  background-color: var(--bg-base);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  color: var(--text-primary);
+}
+
+.nc-overlay-crosshair-h {
+  position: fixed;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background-color: var(--accent);
+  pointer-events: none;
+}
+
+.nc-overlay-crosshair-v {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background-color: var(--accent);
+  pointer-events: none;
+}
+
+.nc-overlay-readout {
+  position: fixed;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background-color: #0f172a;
+  color: #f8fafc;
+  padding: 5px 9px;
+  font-size: 11.5px;
+}
+
+.nc-overlay-hint {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  pointer-events: none;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background-color: #0f172a;
+  color: #f8fafc;
+  padding: 6px 12px;
+  font-size: 12px;
+}
+
+/* ==========================================================================
+   Range Slider Precision Styling
+   ========================================================================== */
+
 input[type="range"].precision-range {
   -webkit-appearance: none;
   appearance: none;
@@ -111,7 +543,6 @@ input[type="range"].precision-range {
   height: 4px;
   border-radius: 2px;
   background: var(--border-strong);
-  outline: none;
 }
 
 input[type="range"].precision-range::-webkit-slider-thumb {
@@ -123,7 +554,7 @@ input[type="range"].precision-range::-webkit-slider-thumb {
   background: var(--accent);
   border: 2px solid var(--bg-elevated);
   cursor: pointer;
-  transition: transform 0.1s ease;
+  transition: transform var(--motion-fast) var(--motion-ease);
 }
 
 input[type="range"].precision-range::-webkit-slider-thumb:hover {
@@ -139,7 +570,10 @@ input[type="range"].precision-range::-moz-range-thumb {
   cursor: pointer;
 }
 
-/* Subtle custom scrollbars */
+/* ==========================================================================
+   Subtle Custom Scrollbars
+   ========================================================================== */
+
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -158,7 +592,10 @@ input[type="range"].precision-range::-moz-range-thumb {
   background: var(--text-muted);
 }
 
-/* Overlay ripple animation (restrained 1px ring) */
+/* ==========================================================================
+   Restrained Motion & Reduced-Motion Compliance
+   ========================================================================== */
+
 @keyframes nanoclick-ripple {
   0% {
     transform: translate(-50%, -50%) scale(0.35);
@@ -172,4 +609,33 @@ input[type="range"].precision-range::-moz-range-thumb {
 
 .ripple-ring {
   animation: nanoclick-ripple 380ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes nc-pulse-dot {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+.nc-pulse-dot {
+  animation: nc-pulse-dot 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+
+  .nc-pulse-dot,
+  .ripple-ring,
+  .animate-pulse {
+    animation: none !important;
+  }
 }
