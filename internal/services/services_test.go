@@ -58,6 +58,7 @@ type mockWindowController struct {
 	overlayMode OverlayMode
 	overlayOpen bool
 	minimized   int
+	focusMain   int
 }
 
 func (w *mockWindowController) SetAlwaysOnTop(enabled bool) error {
@@ -101,6 +102,13 @@ func (w *mockWindowController) MinimizeToTray() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.minimized++
+	return nil
+}
+
+func (w *mockWindowController) FocusMainWindow() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.focusMain++
 	return nil
 }
 
@@ -451,12 +459,29 @@ func TestGlobalHotkeyDispatcherAndSystemWindowServices(t *testing.T) {
 	if !sys.WatchdogActive || sys.WatchdogPID != 9999 {
 		t.Fatalf("unexpected watchdog status: %+v", sys)
 	}
-	sample, err := h.system.PickPixelColor()
-	if err != nil {
-		t.Fatalf("PickPixelColor: %v", err)
+	// Interactive PickPixelColor round-trip via overlay submit.
+	type pickRes struct {
+		sample CursorSample
+		err    error
 	}
-	if sample.RGB != 0x10B981 || sample.Hex != "#10B981" {
-		t.Fatalf("unexpected pixel sample: %+v", sample)
+	pickDone := make(chan pickRes, 1)
+	go func() {
+		sample, err := h.system.PickPixelColor()
+		pickDone <- pickRes{sample: sample, err: err}
+	}()
+	deadline := time.Now().Add(time.Second)
+	for !h.rt.hasActivePick() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := h.system.SubmitOverlayPickAtCursor(); err != nil {
+		t.Fatalf("SubmitOverlayPickAtCursor: %v", err)
+	}
+	res := <-pickDone
+	if res.err != nil {
+		t.Fatalf("PickPixelColor: %v", res.err)
+	}
+	if res.sample.RGB != 0x10B981 || res.sample.Hex != "#10B981" {
+		t.Fatalf("unexpected pixel sample: %+v", res.sample)
 	}
 	if len(h.system.GetInputDiagnostics()) == 0 {
 		t.Fatal("expected non-empty input diagnostics")
@@ -495,5 +520,215 @@ func TestGlobalHotkeyDispatcherAndSystemWindowServices(t *testing.T) {
 	}
 	if err := h.window.MinimizeToTray(); err != nil || h.windows.minimized != 1 {
 		t.Fatalf("MinimizeToTray failed: err=%v count=%d", err, h.windows.minimized)
+	}
+}
+
+func TestInteractiveOverlayPickerRoundTripAndCancel(t *testing.T) {
+	h := newTestHarness(t)
+
+	// Virtual screen bounds with negative secondary monitor origin.
+	h.backend.SetVirtualScreenBounds(-1920, 0, 3840, 1080)
+	bounds := h.system.GetVirtualScreenBounds()
+	if bounds.X != -1920 || bounds.Y != 0 || bounds.Width != 3840 || bounds.Height != 1080 {
+		t.Fatalf("unexpected virtual bounds: %+v", bounds)
+	}
+
+	// 1. PickCoordinates with explicit negative multi-monitor coordinates.
+	type coordRes struct {
+		coords Coordinates
+		err    error
+	}
+	done := make(chan coordRes, 1)
+	go func() {
+		c, err := h.system.PickCoordinates()
+		done <- coordRes{coords: c, err: err}
+	}()
+
+	deadline := time.Now().Add(time.Second)
+	for !h.rt.hasActivePick() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !h.windows.overlayOpen || h.windows.overlayMode != OverlayPickCoordinates {
+		t.Fatalf("expected overlay open in pick_coordinates mode, got open=%v mode=%v", h.windows.overlayOpen, h.windows.overlayMode)
+	}
+
+	if err := h.system.SubmitOverlayPick(-500, 420); err != nil {
+		t.Fatalf("SubmitOverlayPick: %v", err)
+	}
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("PickCoordinates failed: %v", res.err)
+	}
+	if res.coords.X != -500 || res.coords.Y != 420 {
+		t.Fatalf("expected (-500, 420), got (%d, %d)", res.coords.X, res.coords.Y)
+	}
+	if h.windows.overlayOpen {
+		t.Fatal("expected overlay to hide after commit")
+	}
+	if h.windows.focusMain == 0 {
+		t.Fatal("expected main window to be refocused after commit")
+	}
+
+	// 2. PickPixelColor cancelled via CancelOverlayPick.
+	type pixelRes struct {
+		sample CursorSample
+		err    error
+	}
+	pDone := make(chan pixelRes, 1)
+	go func() {
+		s, err := h.system.PickPixelColor()
+		pDone <- pixelRes{sample: s, err: err}
+	}()
+	deadline = time.Now().Add(time.Second)
+	for !h.rt.hasActivePick() && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := h.system.CancelOverlayPick(); err != nil {
+		t.Fatalf("CancelOverlayPick: %v", err)
+	}
+	pRes := <-pDone
+	if !errors.Is(pRes.err, ErrPickCancelled) {
+		t.Fatalf("expected ErrPickCancelled, got %v", pRes.err)
+	}
+}
+
+func TestModeSwitchHotkeyAndResetHotkeysToDefaults(t *testing.T) {
+	h := newTestHarness(t)
+	if err := h.rt.StartHooks(); err != nil {
+		t.Fatalf("StartHooks: %v", err)
+	}
+
+	// Default toggle should be F6.
+	if got := h.cfg.GetConfig().Hotkeys.Toggle; got != "F6" {
+		t.Fatalf("expected default Toggle=F6, got %q", got)
+	}
+
+	// ModeSwitch (Ctrl+Alt+M) toggles active_mode between autoclicker and macro.
+	if got := h.cfg.GetConfig().ActiveMode; got != "autoclicker" {
+		t.Fatalf("expected initial ActiveMode=autoclicker, got %q", got)
+	}
+	h.backend.EmitHookEvent(platform.HookEvent{
+		Kind:      platform.HookKeyDown,
+		VK:        platform.KeyCode('M'),
+		Modifiers: platform.Modifiers{Ctrl: true, Alt: true},
+	})
+	if got := h.cfg.GetConfig().ActiveMode; got != "macro" {
+		t.Fatalf("expected ActiveMode=macro after Ctrl+Alt+M, got %q", got)
+	}
+	h.backend.EmitHookEvent(platform.HookEvent{
+		Kind:      platform.HookKeyDown,
+		VK:        platform.KeyCode('M'),
+		Modifiers: platform.Modifiers{Ctrl: true, Alt: true},
+	})
+	if got := h.cfg.GetConfig().ActiveMode; got != "autoclicker" {
+		t.Fatalf("expected ActiveMode=autoclicker after second Ctrl+Alt+M, got %q", got)
+	}
+
+	// UpdateHotkeys rejects empty EmergencyStop.
+	hk := h.cfg.GetConfig().Hotkeys
+	hk.EmergencyStop = ""
+	if _, err := h.cfg.UpdateHotkeys(hk); err == nil {
+		t.Fatal("expected error when unbinding EmergencyStop")
+	}
+
+	// Mutate hotkeys, then ResetHotkeysToDefaults restores F6 + Escape.
+	hk = h.cfg.GetConfig().Hotkeys
+	hk.Toggle = "F9"
+	hk.ModeSwitch = "Ctrl+Shift+M"
+	if _, err := h.cfg.UpdateHotkeys(hk); err != nil {
+		t.Fatalf("UpdateHotkeys: %v", err)
+	}
+	reset, err := h.cfg.ResetHotkeysToDefaults()
+	if err != nil {
+		t.Fatalf("ResetHotkeysToDefaults: %v", err)
+	}
+	if reset.Toggle != "F6" || reset.EmergencyStop != "Escape" || reset.ModeSwitch != "Ctrl+Alt+M" {
+		t.Fatalf("unexpected reset hotkeys: %+v", reset)
+	}
+}
+
+func TestGUILockAndLiveSpeedTuningService(t *testing.T) {
+	h := newTestHarness(t)
+
+	eng := h.cfg.GetConfig().Engine
+	eng.TargetCPS = 5.0
+	eng.PositionMode = "cursor"
+	eng.GUILockMS = 120
+	eng.StartDelayMS = 0
+	if _, err := h.clicker.UpdateEngine(eng); err != nil {
+		t.Fatalf("UpdateEngine: %v", err)
+	}
+
+	// StartFromGUI enters armed state with gui_lock reason.
+	st, err := h.clicker.StartFromGUI()
+	if err != nil {
+		t.Fatalf("StartFromGUI: %v", err)
+	}
+	if st.State != "armed" || st.PausedReason != "gui_lock" {
+		t.Fatalf("expected armed/gui_lock, got state=%q paused_reason=%q", st.State, st.PausedReason)
+	}
+
+	// Wait for arming to complete and transition to running.
+	time.Sleep(180 * time.Millisecond)
+	if got := h.clicker.GetStatus().State; got != "running" {
+		t.Fatalf("expected running after GUILockMS elapsed, got %q", got)
+	}
+
+	// Live-tune button to right + 60 CPS while running without restarting.
+	eng = h.cfg.GetConfig().Engine
+	eng.Button = "right"
+	eng.TargetCPS = 60.0
+	if _, err := h.clicker.UpdateEngine(eng); err != nil {
+		t.Fatalf("UpdateEngine mid-run: %v", err)
+	}
+
+	time.Sleep(120 * time.Millisecond)
+	h.clicker.Stop()
+
+	rightClicks := 0
+	for _, act := range h.backend.Actions() {
+		if act.Type == "mouse_click" && act.Button == platform.MouseRight {
+			rightClicks++
+		}
+	}
+	if rightClicks == 0 {
+		t.Fatal("expected live UpdateEngine mid-run to switch active worker to right button")
+	}
+}
+
+func TestSecureDesktopHaltedStatus(t *testing.T) {
+	h := newTestHarness(t)
+
+	if _, err := h.clicker.SetTargetCPS(40); err != nil {
+		t.Fatalf("SetTargetCPS: %v", err)
+	}
+	if _, err := h.clicker.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// Simulate Windows secure desktop (UAC / Win+L).
+	h.backend.SetSecureDesktop(true)
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		st := h.clicker.GetStatus()
+		if st.State == "stopped" && st.StopReason == "secure_desktop" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	st := h.clicker.GetStatus()
+	if st.State != "stopped" || st.StopReason != "secure_desktop" || st.ActiveOwner != "Idle" {
+		t.Fatalf("expected stopped/secure_desktop/Idle, got %+v", st)
+	}
+
+	lastEv, ok := h.emitter.Last(EventClickerStatus)
+	if !ok {
+		t.Fatal("expected clicker:status event on secure_desktop halt")
+	}
+	emitted, ok := lastEv.(EngineStatus)
+	if !ok || emitted.State != "stopped" || emitted.StopReason != "secure_desktop" {
+		t.Fatalf("expected emitted EngineStatus stopped/secure_desktop, got %+v", lastEv)
 	}
 }

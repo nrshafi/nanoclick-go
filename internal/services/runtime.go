@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -33,6 +34,13 @@ const (
 	profilePollInterval = 500 * time.Millisecond
 )
 
+var (
+	// ErrPickCancelled is returned when an interactive overlay coordinate/pixel pick is cancelled.
+	ErrPickCancelled = errors.New("pick_cancelled: overlay selection cancelled")
+	// ErrPickAlreadyActive is returned when a second interactive pick is requested while one is open.
+	ErrPickAlreadyActive = errors.New("pick_active: another pick session is already active")
+)
+
 // EventEmitter abstracts Wails v3 app.Event.Emit so services stay 100% unit-testable.
 type EventEmitter interface {
 	Emit(name string, data any)
@@ -52,6 +60,7 @@ type WindowController interface {
 	ShowOverlay(mode OverlayMode) error
 	HideOverlay() error
 	MinimizeToTray() error
+	FocusMainWindow() error
 }
 
 // OverlayMode matches frontend OverlayMode union type.
@@ -74,6 +83,8 @@ type EngineStatus struct {
 	RunClicks        uint64  `json:"run_clicks"`
 	ActiveMS         uint64  `json:"active_ms"`
 	PausedReason     string  `json:"paused_reason,omitempty"`
+	StopReason       string  `json:"stop_reason,omitempty"`
+	ArmedRemainingMS uint64  `json:"armed_remaining_ms,omitempty"`
 }
 
 // MacroRuntimeStatus matches frontend MacroRuntimeStatus interface 1-to-1.
@@ -94,9 +105,24 @@ type SystemStatus struct {
 	UACReleaseActive    bool   `json:"uac_release_active"`
 	TypingGuardPaused   bool   `json:"typing_guard_paused"`
 	FocusGuardPaused    bool   `json:"focus_guard_paused"`
+	UIPIBlocked         bool   `json:"uipi_blocked,omitempty"`
 	ActiveWindowProcess string `json:"active_window_process"`
 	PortableMode        bool   `json:"portable_mode"`
 	ConfigDir           string `json:"config_dir"`
+}
+
+// VirtualScreenBounds describes the full multi-monitor virtual desktop geometry.
+type VirtualScreenBounds struct {
+	X      int32 `json:"x"`
+	Y      int32 `json:"y"`
+	Width  int32 `json:"width"`
+	Height int32 `json:"height"`
+}
+
+type overlayPickResult struct {
+	x         int32
+	y         int32
+	cancelled bool
 }
 
 // InputDiagnosticEntry matches frontend InputDiagnosticEntry interface 1-to-1.
@@ -189,6 +215,11 @@ type AppRuntime struct {
 	stopHooks     func()
 	watcherCancel context.CancelFunc
 	watcherDone   chan struct{}
+
+	pickMu     sync.Mutex
+	pickActive bool
+	pickMode   OverlayMode
+	pickCh     chan overlayPickResult
 
 	rippleSeq atomic.Uint64
 	macroSeq  atomic.Uint64
@@ -398,6 +429,7 @@ func (rt *AppRuntime) Shutdown() {
 		stopHooks()
 	}
 
+	rt.cancelActivePick()
 	if rt.Recorder != nil && rt.Recorder.IsRecording() {
 		rt.Recorder.Cancel()
 	}
@@ -433,6 +465,9 @@ func (rt *AppRuntime) HandleHookEvent(ev platform.HookEvent) {
 			emergCombo = "Escape"
 		}
 		if ev.VK == platform.VKEscape || matchesHotkeyCombo(emergCombo, ev.VK, ev.Modifiers) {
+			if ev.VK == platform.VKEscape && rt.hasActivePick() {
+				rt.cancelActivePick()
+			}
 			if rt.Engine.State() != engine.Idle || rt.Executor.IsRunning() || rt.Recorder.IsRecording() {
 				rt.EmergencyStopAll()
 			}
@@ -469,7 +504,7 @@ func (rt *AppRuntime) HandleHookEvent(ev platform.HookEvent) {
 	// 4. Toggle clicker hotkey (honors debounce & TypingGuard).
 	toggleCombo := strings.TrimSpace(hotkeys.Toggle)
 	if toggleCombo == "" {
-		toggleCombo = "F6 / R / K"
+		toggleCombo = "F6"
 	}
 	if matchesHotkeyCombo(toggleCombo, ev.VK, ev.Modifiers) {
 		nowMS := time.Now().UnixMilli()
@@ -486,6 +521,25 @@ func (rt *AppRuntime) HandleHookEvent(ev platform.HookEvent) {
 			return
 		}
 		_, _ = (&ClickerService{rt: rt}).Toggle()
+		return
+	}
+
+	// 4b. Mode Switch hotkey (Ctrl+Alt+M or configured mode_switch).
+	modeSwitch := strings.TrimSpace(hotkeys.ModeSwitch)
+	if modeSwitch != "" && matchesHotkeyCombo(modeSwitch, ev.VK, ev.Modifiers) {
+		rt.mu.Lock()
+		if rt.cfg.ActiveMode == "macro" {
+			rt.cfg.ActiveMode = "autoclicker"
+		} else {
+			rt.cfg.ActiveMode = "macro"
+		}
+		nextMode := rt.cfg.ActiveMode
+		cfgCopy := rt.cloneConfigLocked()
+		rt.mu.Unlock()
+
+		_ = rt.persistConfig(&cfgCopy)
+		rt.AddDiagnostic("hotkey", fmt.Sprintf("Switched mode to %s", nextMode), uint16(ev.VK), 0)
+		rt.Emit(EventConfigUpdated, cfgCopy)
 		return
 	}
 
@@ -571,6 +625,7 @@ func (rt *AppRuntime) toggleRecordingFromHotkey() {
 // EmergencyStopAll halts both the clicker and macro executor, cancels recording,
 // releases hardware buttons, and clears cursor ownership.
 func (rt *AppRuntime) EmergencyStopAll() EngineStatus {
+	rt.cancelActivePick()
 	if rt.Recorder != nil && rt.Recorder.IsRecording() {
 		rt.Recorder.Cancel()
 	}
@@ -633,14 +688,18 @@ func (rt *AppRuntime) EngineStatus() EngineStatus {
 	default:
 		if state == "running" {
 			owner = "Clicker"
-		} else if emergStopped {
+		} else if emergStopped || engSnap.StopReason == "secure_desktop" {
 			state = "stopped"
 		}
 	}
 
-	pausedReason := ""
-	if state == "paused" {
+	pausedReason := engSnap.PausedReason
+	if pausedReason == "" && state == "paused" {
 		pausedReason = engSnap.StopReason
+	}
+	stopReason := engSnap.StopReason
+	if stopReason == "" && state == "stopped" && emergStopped {
+		stopReason = "emergency_stop"
 	}
 
 	return EngineStatus{
@@ -652,6 +711,8 @@ func (rt *AppRuntime) EngineStatus() EngineStatus {
 		RunClicks:        rt.Engine.Stats().RunClicks(),
 		ActiveMS:         rt.Engine.Stats().SessionActiveMS(),
 		PausedReason:     pausedReason,
+		StopReason:       stopReason,
+		ArmedRemainingMS: engSnap.ArmedRemainingMS,
 	}
 }
 
@@ -683,9 +744,33 @@ func (rt *AppRuntime) SystemStatus() SystemStatus {
 		UACReleaseActive:    caps.SupportsSecureDesktop,
 		TypingGuardPaused:   rt.TypingGuard.IsPaused(),
 		FocusGuardPaused:    rt.FocusGuard.ShouldPause(fgExe),
+		UIPIBlocked:         rt.Engine != nil && rt.Engine.IsUIPIBlocked(),
 		ActiveWindowProcess: fgExe,
 		PortableMode:        portable,
 		ConfigDir:           configDir,
+	}
+}
+
+func (rt *AppRuntime) hasActivePick() bool {
+	rt.pickMu.Lock()
+	defer rt.pickMu.Unlock()
+	return rt.pickActive
+}
+
+func (rt *AppRuntime) cancelActivePick() {
+	rt.pickMu.Lock()
+	ch := rt.pickCh
+	active := rt.pickActive
+	rt.pickActive = false
+	rt.pickMode = OverlayHidden
+	rt.pickCh = nil
+	rt.pickMu.Unlock()
+
+	if active && ch != nil {
+		select {
+		case ch <- overlayPickResult{cancelled: true}:
+		default:
+		}
 	}
 }
 
@@ -694,6 +779,9 @@ func (rt *AppRuntime) onEngineStatus(update engine.StatusUpdate) {
 		rt.syncAndPersistStatsLocked()
 	}
 	rt.Emit(EventClickerStatus, rt.EngineStatus())
+	if update.UIPIBlocked {
+		rt.Emit(EventSystemStatus, rt.SystemStatus())
+	}
 }
 
 func (rt *AppRuntime) onEngineRipple(ev engine.ClickRippleEvent) {

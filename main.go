@@ -59,10 +59,10 @@ func (c *wailsWindowController) ShowOverlay(mode services.OverlayMode) error {
 		return nil
 	}
 	if c.backend != nil {
-		w, h := c.backend.GetPrimaryScreenSize()
-		if w > 0 && h > 0 {
-			c.overlayWin.SetPosition(0, 0)
-			c.overlayWin.SetSize(int(w), int(h))
+		vx, vy, vw, vh := c.backend.GetVirtualScreenBounds()
+		if vw > 0 && vh > 0 {
+			c.overlayWin.SetPosition(int(vx), int(vy))
+			c.overlayWin.SetSize(int(vw), int(vh))
 		}
 	}
 	isPicker := mode == services.OverlayPickCoordinates || mode == services.OverlayPickPixel
@@ -85,6 +85,14 @@ func (c *wailsWindowController) HideOverlay() error {
 func (c *wailsWindowController) MinimizeToTray() error {
 	if c.mainWin != nil {
 		c.mainWin.Hide()
+	}
+	return nil
+}
+
+func (c *wailsWindowController) FocusMainWindow() error {
+	if c.mainWin != nil {
+		c.mainWin.Show()
+		c.mainWin.Focus()
 	}
 	return nil
 }

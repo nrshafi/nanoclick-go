@@ -47,6 +47,7 @@ func (s *ConfigService) SaveConfig(cfg config.Config) (config.Config, error) {
 	cfgCopy := s.rt.cloneConfigLocked()
 	s.rt.mu.Unlock()
 
+	s.rt.Engine.UpdateConfig(cfgCopy.Engine)
 	if err := s.rt.persistConfig(&cfgCopy); err != nil {
 		return cfgCopy, err
 	}
@@ -78,9 +79,17 @@ func (s *ConfigService) UpdateUI(ui config.UIConfig) (config.UIConfig, error) {
 
 // UpdateHotkeys validates and persists updated global hotkey bindings.
 func (s *ConfigService) UpdateHotkeys(hotkeys config.HotkeyConfig) (config.HotkeyConfig, error) {
+	if strings.TrimSpace(hotkeys.EmergencyStop) == "" {
+		return config.HotkeyConfig{}, errors.New("invalid emergency_stop hotkey: emergency_stop cannot be unbound")
+	}
 	if strings.TrimSpace(hotkeys.Toggle) != "" {
 		if err := guard.ValidateHotkeyCombo(hotkeys.Toggle); err != nil {
 			return config.HotkeyConfig{}, fmt.Errorf("invalid toggle hotkey: %w", err)
+		}
+	}
+	if strings.TrimSpace(hotkeys.ModeSwitch) != "" {
+		if err := guard.ValidateHotkeyCombo(hotkeys.ModeSwitch); err != nil {
+			return config.HotkeyConfig{}, fmt.Errorf("invalid mode_switch hotkey: %w", err)
 		}
 	}
 	if strings.TrimSpace(hotkeys.SpeedUp) != "" {
@@ -123,6 +132,24 @@ func (s *ConfigService) UpdateHotkeys(hotkeys config.HotkeyConfig) (config.Hotke
 		return updated, err
 	}
 	s.rt.AddDiagnostic("hotkey", fmt.Sprintf("Updated bindings (Toggle: %s, Stop: %s)", updated.Toggle, updated.EmergencyStop), 0, 0)
+	s.rt.Emit(EventConfigUpdated, cfgCopy)
+	return updated, nil
+}
+
+// ResetHotkeysToDefaults restores DefaultHotkeyConfig(), persists atomically, and emits config:updated.
+func (s *ConfigService) ResetHotkeysToDefaults() (config.HotkeyConfig, error) {
+	s.rt.mu.Lock()
+	s.rt.cfg.Hotkeys = config.DefaultHotkeyConfig()
+	s.rt.cfg.Validate()
+	s.rt.applyGuardsFromConfigLocked()
+	updated := s.rt.cfg.Hotkeys
+	cfgCopy := s.rt.cloneConfigLocked()
+	s.rt.mu.Unlock()
+
+	if err := s.rt.persistConfig(&cfgCopy); err != nil {
+		return updated, err
+	}
+	s.rt.AddDiagnostic("hotkey", fmt.Sprintf("Reset hotkeys to defaults (Toggle: %s, Stop: %s)", updated.Toggle, updated.EmergencyStop), 0, 0)
 	s.rt.Emit(EventConfigUpdated, cfgCopy)
 	return updated, nil
 }
@@ -185,6 +212,7 @@ func (s *ConfigService) ApplyPreset(presetID string) (config.Config, error) {
 	cfgCopy := s.rt.cloneConfigLocked()
 	s.rt.mu.Unlock()
 
+	s.rt.Engine.UpdateConfig(cfgCopy.Engine)
 	if err := s.rt.persistConfig(&cfgCopy); err != nil {
 		return cfgCopy, err
 	}
@@ -347,6 +375,7 @@ func (s *ConfigService) ImportBackup(jsonPayload string) (config.Config, error) 
 	copy(macrosCopy, s.rt.macros)
 	s.rt.mu.Unlock()
 
+	s.rt.Engine.UpdateConfig(cfgCopy.Engine)
 	if err := s.rt.persistConfig(&cfgCopy); err != nil {
 		return cfgCopy, err
 	}
