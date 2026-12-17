@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef } from 'react';
 import {
   Check,
   Download,
@@ -6,12 +6,14 @@ import {
   Upload,
 } from 'lucide-react';
 import type { SystemStatus, ThemeMode, UIConfig } from '../types/nanoclick';
+import { parseBackendError } from '../lib/uiHelpers';
 import {
   Panel,
   SectionHeader,
   SegmentedControl,
   StatusBadge,
   ToggleSwitch,
+  useToast,
 } from '../components/ui';
 import { ConfigAPI, WindowAPI } from '../lib/bridge';
 
@@ -37,35 +39,51 @@ export function SettingsView({
   onUpdateUI,
   onBackupImported,
 }: SettingsViewProps) {
+  const toast = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [backupNotice, setBackupNotice] = useState<string | null>(null);
 
   const patchUI = (partial: Partial<UIConfig>) => {
     const next = { ...ui, ...partial };
     onUpdateUI(next);
     if (partial.always_on_top !== undefined) {
-      void WindowAPI.setAlwaysOnTop(partial.always_on_top);
+      void WindowAPI.setAlwaysOnTop(partial.always_on_top).catch((err) => {
+        const parsed = parseBackendError(err, 'Window update failed');
+        toast.danger(parsed.title, parsed.message);
+      });
     }
     if (partial.show_hud !== undefined) {
-      if (partial.show_hud) void WindowAPI.showHUD();
-      else void WindowAPI.hideHUD();
+      const call = partial.show_hud ? WindowAPI.showHUD() : WindowAPI.hideHUD();
+      void call.catch((err) => {
+        const parsed = parseBackendError(err, 'HUD toggle failed');
+        toast.danger(parsed.title, parsed.message);
+      });
     }
     if (partial.visual_ripple !== undefined) {
-      if (partial.visual_ripple) void WindowAPI.showOverlay('ripple');
-      else void WindowAPI.hideOverlay();
+      const call = partial.visual_ripple
+        ? WindowAPI.showOverlay('ripple')
+        : WindowAPI.hideOverlay();
+      void call.catch((err) => {
+        const parsed = parseBackendError(err, 'Overlay toggle failed');
+        toast.danger(parsed.title, parsed.message);
+      });
     }
   };
 
   const handleExport = async () => {
-    const json = await ConfigAPI.exportBackup();
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `nanoclick-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    setBackupNotice('Exported full configuration and macros backup.');
+    try {
+      const json = await ConfigAPI.exportBackup();
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `nanoclick-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success('Backup Exported', 'Saved full configuration, presets, and macros JSON.');
+    } catch (err) {
+      const parsed = parseBackendError(err, 'Export failed');
+      toast.danger(parsed.title, parsed.message);
+    }
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -75,11 +93,10 @@ export function SettingsView({
       const text = await file.text();
       await ConfigAPI.importBackup(text);
       onBackupImported();
-      setBackupNotice(`Imported backup from ${file.name}.`);
+      toast.success('Backup Imported', `Restored settings from ${file.name}.`);
     } catch (err) {
-      setBackupNotice(
-        `Import failed: ${err instanceof Error ? err.message : 'Invalid backup JSON'}`,
-      );
+      const parsed = parseBackendError(err, 'Import failed');
+      toast.danger(parsed.title, parsed.message);
     } finally {
       e.target.value = '';
     }
@@ -103,6 +120,7 @@ export function SettingsView({
             </div>
             <SegmentedControl<ThemeMode>
               size="sm"
+              ariaLabel="Theme mode"
               value={ui.theme}
               onChange={(theme) => patchUI({ theme })}
               options={[
@@ -127,6 +145,8 @@ export function SettingsView({
                     key={swatch.hex}
                     type="button"
                     title={swatch.name}
+                    aria-label={`Select ${swatch.name} accent`}
+                    aria-pressed={selected}
                     onClick={() => patchUI({ accent_color: swatch.hex })}
                     style={{ backgroundColor: swatch.hex }}
                     className={`flex h-6 w-6 items-center justify-center rounded-full border cursor-pointer transition-transform ${
@@ -135,7 +155,7 @@ export function SettingsView({
                         : 'border-black/20 hover:scale-105'
                     }`}
                   >
-                    {selected && <Check className="h-3.5 w-3.5 text-white" />}
+                    {selected && <Check className="h-3.5 w-3.5 text-white" aria-hidden="true" />}
                   </button>
                 );
               })}
@@ -222,17 +242,17 @@ export function SettingsView({
         />
         <div className="p-4 space-y-3">
           <div className="flex items-center gap-2 text-[12px] font-mono-tabular text-[var(--text-secondary)] surface-inset rounded-md px-3 py-2">
-            <FolderOpen className="h-4 w-4 text-[var(--text-muted)] shrink-0" />
+            <FolderOpen className="h-4 w-4 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
             <span className="truncate">{system.config_dir}</span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
-              onClick={handleExport}
-              className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1.5 text-[12px] font-medium text-white hover:opacity-90 cursor-pointer"
+              onClick={() => void handleExport()}
+              className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[var(--accent-hover)] cursor-pointer"
             >
-              <Download className="h-3.5 w-3.5" />
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
               Export Full Backup JSON
             </button>
             <button
@@ -240,7 +260,7 @@ export function SettingsView({
               onClick={() => fileInputRef.current?.click()}
               className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3.5 py-1.5 text-[12px] font-medium hover:bg-[var(--bg-hover)] cursor-pointer"
             >
-              <Upload className="h-3.5 w-3.5" />
+              <Upload className="h-3.5 w-3.5" aria-hidden="true" />
               Import Full Backup JSON
             </button>
             <input
@@ -251,10 +271,6 @@ export function SettingsView({
               className="hidden"
             />
           </div>
-
-          {backupNotice && (
-            <p className="text-[11.5px] text-[var(--text-secondary)]">{backupNotice}</p>
-          )}
         </div>
       </Panel>
     </div>

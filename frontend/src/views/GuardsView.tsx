@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import {
-  AlertTriangle,
   Lock,
   Plus,
   Shield,
@@ -9,6 +8,7 @@ import {
 } from 'lucide-react';
 import type { AppFilterMode, SystemStatus, UIConfig } from '../types/nanoclick';
 import {
+  Banner,
   NumericInput,
   Panel,
   SectionHeader,
@@ -16,6 +16,7 @@ import {
   StatusBadge,
   ToggleSwitch,
 } from '../components/ui';
+import { RunningProcessPicker } from './RunningProcessPicker';
 
 interface GuardsViewProps {
   ui: UIConfig;
@@ -56,12 +57,18 @@ export function GuardsView({
     setNewKeyInput('');
   };
 
-  const addFilterProcess = () => {
-    const proc = newProcessInput.trim();
+  const addProcessName = (raw: string) => {
+    const proc = raw.trim();
     if (!proc) return;
     const normalized = proc.toLowerCase().endsWith('.exe') ? proc : `${proc}.exe`;
-    if (ui.app_filter_list.includes(normalized)) return;
+    if (ui.app_filter_list.some((p) => p.toLowerCase() === normalized.toLowerCase())) {
+      return;
+    }
     onUpdateUI({ ...ui, app_filter_list: [...ui.app_filter_list, normalized] });
+  };
+
+  const addFilterProcess = () => {
+    addProcessName(newProcessInput);
     setNewProcessInput('');
   };
 
@@ -69,28 +76,25 @@ export function GuardsView({
     <div className="space-y-4">
       {/* UIPI Admin Elevation Banner */}
       {!system.is_elevated && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--semantic-warn)]/35 bg-[var(--semantic-warn-muted)] px-4 py-3">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="h-4 w-4 text-[var(--semantic-warn)] mt-0.5 shrink-0" />
-            <div>
-              <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">
-                Standard Privilege Token (UIPI Restriction)
-              </div>
-              <p className="text-[11.5px] text-[var(--text-secondary)] mt-0.5">
-                Windows UIPI blocks synthetic input into elevated games and Administrator windows.
-                Restart NanoClick Go as Administrator to target elevated processes.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onRestartAsAdmin}
-            className="inline-flex items-center gap-1.5 rounded-md bg-[var(--semantic-warn)] px-3 py-1.5 text-[12px] font-medium text-black hover:opacity-90 cursor-pointer shrink-0"
-          >
-            <Shield className="h-3.5 w-3.5" />
-            Restart as Admin
-          </button>
-        </div>
+        <Banner
+          tone="warn"
+          title={
+            system.uipi_blocked
+              ? 'Synthetic Input Blocked by Windows UIPI'
+              : 'Standard Privilege Token (UIPI Restriction)'
+          }
+          description="Windows UIPI blocks synthetic input into elevated games and Administrator windows. Restart NanoClick Go as Administrator to target elevated processes."
+          action={
+            <button
+              type="button"
+              onClick={onRestartAsAdmin}
+              className="inline-flex items-center gap-1.5 rounded-md bg-[var(--semantic-warn)] px-3 py-1.5 text-[12px] font-medium text-[#0f172a] hover:opacity-90 cursor-pointer shrink-0"
+            >
+              <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+              Restart as Admin
+            </button>
+          }
+        />
       )}
 
       {/* System Guards Status Row */}
@@ -106,7 +110,7 @@ export function GuardsView({
             />
           </div>
           <div className="mt-2 flex items-center gap-2 text-[12px] font-mono-tabular text-[var(--text-secondary)]">
-            <ShieldCheck className="h-4 w-4 text-[var(--semantic-active)]" />
+            <ShieldCheck className="h-4 w-4 text-[var(--semantic-active)]" aria-hidden="true" />
             <span>Guardian PID {system.watchdog_pid}</span>
           </div>
         </Panel>
@@ -122,7 +126,7 @@ export function GuardsView({
             />
           </div>
           <div className="mt-2 flex items-center gap-2 text-[12px] text-[var(--text-secondary)]">
-            <Lock className="h-4 w-4 text-[var(--text-muted)]" />
+            <Lock className="h-4 w-4 text-[var(--text-muted)]" aria-hidden="true" />
             <span>Auto-releases held inputs on UAC</span>
           </div>
         </Panel>
@@ -133,12 +137,24 @@ export function GuardsView({
               Privilege Level
             </span>
             <StatusBadge
-              tone={system.is_elevated ? 'active' : 'neutral'}
-              label={system.is_elevated ? 'Administrator' : 'Standard'}
+              tone={
+                system.is_elevated
+                  ? 'active'
+                  : system.uipi_blocked
+                    ? 'warn'
+                    : 'neutral'
+              }
+              label={
+                system.is_elevated
+                  ? 'Administrator'
+                  : system.uipi_blocked
+                    ? 'UIPI Blocked'
+                    : 'Standard'
+              }
             />
           </div>
           <div className="mt-2 text-[12px] font-mono-tabular text-[var(--text-secondary)] truncate">
-            Focus: {system.active_window_process}
+            Focus: {system.active_window_process || '—'}
           </div>
         </Panel>
       </div>
@@ -187,10 +203,11 @@ export function GuardsView({
                   {k}
                   <button
                     type="button"
+                    aria-label={`Remove ignored key ${k}`}
                     onClick={() => onUpdateIgnoredKeys(ignoredKeys.filter((item) => item !== k))}
-                    className="text-[var(--text-muted)] hover:text-[var(--semantic-danger)] cursor-pointer"
+                    className="text-[var(--text-muted)] hover:text-[var(--semantic-danger-text)] cursor-pointer"
                   >
-                    <X className="h-3 w-3" />
+                    <X className="h-3 w-3" aria-hidden="true" />
                   </button>
                 </span>
               ))}
@@ -199,6 +216,7 @@ export function GuardsView({
             <div className="flex items-center gap-2">
               <input
                 type="text"
+                aria-label="Add ignored key"
                 value={newKeyInput}
                 onChange={(e) => {
                   setNewKeyInput(e.target.value);
@@ -206,19 +224,21 @@ export function GuardsView({
                 }}
                 onKeyDown={(e) => e.key === 'Enter' && addIgnoredKey()}
                 placeholder="Add key (e.g. W, Space, Shift)"
-                className="w-56 rounded-md surface-inset px-2.5 py-1.5 text-[12px] font-mono-tabular outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                className="w-56 rounded-md surface-inset px-2.5 py-1.5 text-[12px] font-mono-tabular"
               />
               <button
                 type="button"
                 onClick={addIgnoredKey}
                 className="inline-flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[12px] font-medium hover:bg-[var(--bg-hover)] cursor-pointer"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 Add Key
               </button>
             </div>
             {keyError && (
-              <p className="text-[11.5px] text-[var(--semantic-danger)]">{keyError}</p>
+              <p className="text-[11.5px] text-[var(--semantic-danger-text)]" role="alert">
+                {keyError}
+              </p>
             )}
           </div>
         </div>
@@ -229,6 +249,11 @@ export function GuardsView({
         <SectionHeader
           title="FocusGuard & Process Filter"
           subtitle="Restrict synthetic clicks to approved applications or pause on window switch"
+          action={
+            system.focus_guard_paused ? (
+              <StatusBadge tone="warn" label="Focus Lost" />
+            ) : undefined
+          }
         />
         <div className="p-4 space-y-4">
           <ToggleSwitch
@@ -248,6 +273,7 @@ export function GuardsView({
               </div>
               <SegmentedControl<AppFilterMode>
                 size="sm"
+                ariaLabel="Application filter mode"
                 value={ui.app_filter_mode}
                 onChange={(app_filter_mode) => onUpdateUI({ ...ui, app_filter_mode })}
                 options={[
@@ -259,47 +285,60 @@ export function GuardsView({
             </div>
 
             {ui.app_filter_mode !== 'everywhere' && (
-              <div className="space-y-2">
+              <div className="space-y-2.5">
                 <div className="flex flex-wrap gap-1.5">
-                  {ui.app_filter_list.map((proc) => (
-                    <span
-                      key={proc}
-                      className="inline-flex items-center gap-1.5 rounded-md surface-inset px-2.5 py-1 text-[11.5px] font-mono-tabular"
-                    >
-                      {proc}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateUI({
-                            ...ui,
-                            app_filter_list: ui.app_filter_list.filter((p) => p !== proc),
-                          })
-                        }
-                        className="text-[var(--text-muted)] hover:text-[var(--semantic-danger)] cursor-pointer"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
+                  {ui.app_filter_list.length === 0 ? (
+                    <span className="text-[11.5px] text-[var(--text-muted)]">
+                      No processes in {ui.app_filter_mode} yet. Pick a running app or add an .exe name.
                     </span>
-                  ))}
+                  ) : (
+                    ui.app_filter_list.map((proc) => (
+                      <span
+                        key={proc}
+                        className="inline-flex items-center gap-1.5 rounded-md surface-inset px-2.5 py-1 text-[11.5px] font-mono-tabular"
+                      >
+                        {proc}
+                        <button
+                          type="button"
+                          aria-label={`Remove ${proc} from filter`}
+                          onClick={() =>
+                            onUpdateUI({
+                              ...ui,
+                              app_filter_list: ui.app_filter_list.filter((p) => p !== proc),
+                            })
+                          }
+                          className="text-[var(--text-muted)] hover:text-[var(--semantic-danger-text)] cursor-pointer"
+                        >
+                          <X className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      </span>
+                    ))
+                  )}
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="text"
+                    aria-label="Process executable name"
                     value={newProcessInput}
                     onChange={(e) => setNewProcessInput(e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && addFilterProcess()}
                     placeholder="Process name (e.g. javaw.exe)"
-                    className="w-60 rounded-md surface-inset px-2.5 py-1.5 text-[12px] font-mono-tabular outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                    className="w-56 rounded-md surface-inset px-2.5 py-1.5 text-[12px] font-mono-tabular"
                   />
                   <button
                     type="button"
                     onClick={addFilterProcess}
                     className="inline-flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[12px] font-medium hover:bg-[var(--bg-hover)] cursor-pointer"
                   >
-                    <Plus className="h-3.5 w-3.5" />
+                    <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                     Add Process
                   </button>
+                  <RunningProcessPicker
+                    buttonLabel="Pick Running Process"
+                    exclude={ui.app_filter_list}
+                    onSelect={(proc) => addProcessName(proc)}
+                  />
                 </div>
               </div>
             )}

@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Crosshair,
   Play,
   Plus,
+  RotateCcw,
   Square,
   Trash2,
 } from 'lucide-react';
@@ -23,17 +24,27 @@ import {
   intervalMsToCps,
 } from '../lib/macroUtils';
 import {
+  computeClickPadMetrics,
+  parseBackendError,
+} from '../lib/uiHelpers';
+import {
+  EmptyState,
+  Icon,
+  KeyBadge,
   NumericInput,
   Panel,
   SectionHeader,
   SegmentedControl,
+  StatusPill,
   ToggleSwitch,
+  useToast,
 } from '../components/ui';
 import { SystemAPI } from '../lib/bridge';
 
 interface ClickerViewProps {
   engine: EngineConfig;
   status: EngineStatus;
+  toggleHotkey?: string;
   onUpdateEngine: (next: EngineConfig) => void;
   onToggleRun: () => void;
 }
@@ -41,15 +52,56 @@ interface ClickerViewProps {
 export function ClickerView({
   engine,
   status,
+  toggleHotkey = 'F6',
   onUpdateEngine,
   onToggleRun,
 }: ClickerViewProps) {
+  const toast = useToast();
   const [rateUnit, setRateUnit] = useState<'cps' | 'ms'>('cps');
   const [pickingFixed, setPickingFixed] = useState(false);
   const [pickingSeqIdx, setPickingSeqIdx] = useState<number | null>(null);
 
-  const isRunning = status.state === 'running' && status.active_owner === 'Clicker';
+  // Click Test Pad state
+  const [testPadOpen, setTestPadOpen] = useState(false);
+  const [clickTimestamps, setClickTimestamps] = useState<number[]>([]);
+  const [padHit, setPadHit] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const hitTimerRef = useRef<number | null>(null);
+
+  const isRunning =
+    (status.state === 'running' || status.state === 'paused') &&
+    status.active_owner === 'Clicker';
+  const isArmed = status.state === 'armed' && status.active_owner === 'Clicker';
+  const isActive = isRunning || isArmed;
   const intervalMs = cpsToIntervalMs(engine.target_cps);
+
+  useEffect(() => {
+    if (!testPadOpen || clickTimestamps.length === 0) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 200);
+    return () => window.clearInterval(id);
+  }, [testPadOpen, clickTimestamps.length]);
+
+  useEffect(() => {
+    return () => {
+      if (hitTimerRef.current !== null) window.clearTimeout(hitTimerRef.current);
+    };
+  }, []);
+
+  const padMetrics = computeClickPadMetrics(clickTimestamps, nowMs, 1000);
+
+  const handlePadMouseDown = () => {
+    const now = Date.now();
+    setNowMs(now);
+    setClickTimestamps((prev) => [...prev.slice(-499), now]);
+    setPadHit(true);
+    if (hitTimerRef.current !== null) window.clearTimeout(hitTimerRef.current);
+    hitTimerRef.current = window.setTimeout(() => setPadHit(false), 90);
+  };
+
+  const resetTestPad = () => {
+    setClickTimestamps([]);
+    setNowMs(Date.now());
+  };
 
   const patch = (partial: Partial<EngineConfig>) => {
     onUpdateEngine({ ...engine, ...partial });
@@ -60,6 +112,14 @@ export function ClickerView({
     try {
       const pos = await SystemAPI.pickCoordinates();
       patch({ fixed_x: pos.x, fixed_y: pos.y, position_mode: 'fixed' });
+      toast.success('Coordinates Captured', `Fixed target set to (${pos.x}, ${pos.y})`);
+    } catch (err) {
+      const parsed = parseBackendError(err, 'Coordinate pick failed');
+      if (parsed.kind === 'pick_cancelled') {
+        toast.info(parsed.title, parsed.message);
+      } else {
+        toast.danger(parsed.title, parsed.message);
+      }
     } finally {
       setPickingFixed(false);
     }
@@ -72,6 +132,14 @@ export function ClickerView({
       const next = [...engine.sequence_points];
       next[index] = { ...next[index], x: pos.x, y: pos.y };
       patch({ sequence_points: next });
+      toast.success('Point Updated', `Point #${index + 1} set to (${pos.x}, ${pos.y})`);
+    } catch (err) {
+      const parsed = parseBackendError(err, 'Coordinate pick failed');
+      if (parsed.kind === 'pick_cancelled') {
+        toast.info(parsed.title, parsed.message);
+      } else {
+        toast.danger(parsed.title, parsed.message);
+      }
     } finally {
       setPickingSeqIdx(null);
     }
@@ -92,6 +160,11 @@ export function ClickerView({
     });
   };
 
+  const armedSeconds =
+    status.armed_remaining_ms !== undefined && status.armed_remaining_ms > 0
+      ? (status.armed_remaining_ms / 1000).toFixed(1)
+      : (engine.gui_lock_ms / 1000).toFixed(1);
+
   return (
     <div className="space-y-4">
       {/* Primary Hero Control Card */}
@@ -99,12 +172,13 @@ export function ClickerView({
         <div className="p-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-2">
-              <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
                   Target Cadence
                 </span>
                 <SegmentedControl<'cps' | 'ms'>
                   size="sm"
+                  ariaLabel="Cadence unit"
                   value={rateUnit}
                   onChange={setRateUnit}
                   options={[
@@ -112,10 +186,13 @@ export function ClickerView({
                     { value: 'ms', label: 'Interval (ms)' },
                   ]}
                 />
+                {isRunning && (
+                  <StatusPill tone="active" label="Live tuning" size="sm" pulse />
+                )}
               </div>
 
               <div className="flex items-baseline gap-3">
-                <span className="text-[40px] leading-none font-semibold tracking-tight font-mono-tabular text-[var(--text-primary)]">
+                <span className="text-[36px] leading-none font-semibold tracking-tight font-mono-tabular text-[var(--text-primary)]">
                   {rateUnit === 'cps'
                     ? engine.target_cps.toFixed(1)
                     : intervalMs.toFixed(1)}
@@ -131,26 +208,39 @@ export function ClickerView({
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2.5">
               <button
                 type="button"
                 onClick={onToggleRun}
-                className={`inline-flex items-center gap-2 rounded-md px-5 py-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
-                  isRunning
-                    ? 'bg-[var(--semantic-danger)] text-white hover:opacity-90'
-                    : 'bg-[var(--accent)] text-white hover:opacity-90'
+                className={`inline-flex items-center gap-2 rounded-md px-4 py-2.5 text-[13px] font-medium transition-colors cursor-pointer ${
+                  isArmed
+                    ? 'bg-[var(--semantic-warn)] text-[#0f172a] hover:opacity-90'
+                    : isRunning
+                      ? 'bg-[var(--semantic-danger)] text-white hover:opacity-90'
+                      : 'bg-[var(--accent)] text-white hover:bg-[var(--accent-hover)]'
                 }`}
               >
-                {isRunning ? (
+                {isArmed ? (
                   <>
-                    <Square className="h-4 w-4 fill-current" />
-                    Stop Clicker
+                    <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    <span className="font-mono-tabular">Starting in {armedSeconds}s…</span>
+                  </>
+                ) : isRunning ? (
+                  <>
+                    <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    <span>Stop Clicker</span>
                   </>
                 ) : (
                   <>
-                    <Play className="h-4 w-4 fill-current" />
-                    Start Clicker
+                    <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    <span>Start Clicker</span>
                   </>
+                )}
+                {!isActive && toggleHotkey && (
+                  <KeyBadge
+                    keys={toggleHotkey}
+                    className="ml-1 border-white/30 bg-black/20 text-white"
+                  />
                 )}
               </button>
             </div>
@@ -198,6 +288,7 @@ export function ClickerView({
             <div className="space-y-1.5">
               <div className="text-[11px] font-medium text-[var(--text-muted)]">Click Mode</div>
               <SegmentedControl<ClickType>
+                ariaLabel="Click mode"
                 value={engine.click_type}
                 onChange={(click_type) => patch({ click_type })}
                 options={[
@@ -213,6 +304,7 @@ export function ClickerView({
             <div className="space-y-1.5">
               <div className="text-[11px] font-medium text-[var(--text-muted)]">Mouse Button</div>
               <SegmentedControl<MouseButton>
+                ariaLabel="Mouse button"
                 value={engine.button}
                 onChange={(button) => patch({ button })}
                 options={[
@@ -270,7 +362,7 @@ export function ClickerView({
       </Panel>
 
       {/* Two-Column Secondary Grid: Human Biomechanics + Target & Limits */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Human Biomechanics Panel */}
         <Panel>
           <SectionHeader
@@ -287,6 +379,7 @@ export function ClickerView({
               </div>
               <SegmentedControl<BiomechanicsTechnique>
                 size="sm"
+                ariaLabel="Biomechanics technique"
                 value={engine.technique}
                 onChange={(technique) => patch({ technique })}
                 options={[
@@ -373,6 +466,7 @@ export function ClickerView({
               <span className="text-[12.5px] font-medium">Position Mode</span>
               <SegmentedControl<PositionMode>
                 size="sm"
+                ariaLabel="Position mode"
                 value={engine.position_mode}
                 onChange={(position_mode) => patch({ position_mode })}
                 options={[
@@ -401,12 +495,16 @@ export function ClickerView({
                 />
                 <button
                   type="button"
-                  onClick={handlePickFixed}
-                  disabled={pickingFixed}
-                  className="ml-auto inline-flex items-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[11.5px] font-medium hover:bg-[var(--bg-hover)] cursor-pointer"
+                  onClick={() => void handlePickFixed()}
+                  disabled={pickingFixed || pickingSeqIdx !== null}
+                  className={`ml-auto inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors cursor-pointer disabled:opacity-60 ${
+                    pickingFixed
+                      ? 'border-[var(--accent)] bg-[var(--accent-muted)] text-[var(--accent-text)]'
+                      : 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                  }`}
                 >
-                  <Crosshair className="h-3.5 w-3.5" />
-                  {pickingFixed ? 'Picking…' : 'Pick Coordinates'}
+                  <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{pickingFixed ? 'Click screen (Esc cancels)…' : 'Pick Coordinates'}</span>
                 </button>
               </div>
             )}
@@ -422,15 +520,28 @@ export function ClickerView({
                     onClick={addSequencePoint}
                     className="inline-flex items-center gap-1 rounded-md border border-[var(--border-strong)] px-2 py-1 text-[11px] font-medium hover:bg-[var(--bg-hover)] cursor-pointer"
                   >
-                    <Plus className="h-3 w-3" />
+                    <Plus className="h-3 w-3" aria-hidden="true" />
                     Add Point
                   </button>
                 </div>
-                <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
+                <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
                   {engine.sequence_points.length === 0 ? (
-                    <div className="text-[11.5px] text-[var(--text-muted)] py-3 text-center surface-inset rounded-md">
-                      No sequence points yet. Add a point to cycle coordinates.
-                    </div>
+                    <EmptyState
+                      compact
+                      icon={<Icon name="target" size={16} />}
+                      title="No sequence points"
+                      description="Add at least one screen point to cycle through coordinates."
+                      action={
+                        <button
+                          type="button"
+                          onClick={addSequencePoint}
+                          className="inline-flex items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[var(--accent-hover)] cursor-pointer"
+                        >
+                          <Plus className="h-3 w-3" aria-hidden="true" />
+                          Add Point
+                        </button>
+                      }
+                    />
                   ) : (
                     engine.sequence_points.map((pt, idx) => (
                       <div
@@ -476,20 +587,26 @@ export function ClickerView({
                         />
                         <button
                           type="button"
-                          onClick={() => handlePickSequencePoint(idx)}
-                          disabled={pickingSeqIdx === idx}
+                          onClick={() => void handlePickSequencePoint(idx)}
+                          disabled={pickingFixed || pickingSeqIdx !== null}
                           title="Pick coordinates on screen"
-                          className="p-1 rounded hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] cursor-pointer"
+                          aria-label={`Pick coordinates for point ${idx + 1}`}
+                          className={`p-1 rounded cursor-pointer ${
+                            pickingSeqIdx === idx
+                              ? 'bg-[var(--accent-muted)] text-[var(--accent-text)]'
+                              : 'hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]'
+                          }`}
                         >
-                          <Crosshair className="h-3.5 w-3.5" />
+                          <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                         <button
                           type="button"
                           onClick={() => removeSequencePoint(idx)}
                           title="Remove point"
-                          className="p-1 rounded hover:bg-[var(--semantic-danger-muted)] text-[var(--text-muted)] hover:text-[var(--semantic-danger)] cursor-pointer"
+                          aria-label={`Remove point ${idx + 1}`}
+                          className="p-1 rounded hover:bg-[var(--semantic-danger-muted)] text-[var(--text-muted)] hover:text-[var(--semantic-danger-text)] cursor-pointer"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                       </div>
                     ))
@@ -503,6 +620,7 @@ export function ClickerView({
                 <span className="text-[12.5px] font-medium">Repeat & Stop Policy</span>
                 <SegmentedControl<RepeatModeKind>
                   size="sm"
+                  ariaLabel="Repeat and stop policy"
                   value={engine.repeat_mode}
                   onChange={(repeat_mode) =>
                     patch({
@@ -566,9 +684,10 @@ export function ClickerView({
                     </label>
                     <input
                       type="time"
+                      aria-label="Stop at local time"
                       value={engine.stop_time_str || '23:00'}
                       onChange={(e) => patch({ stop_time_str: e.target.value })}
-                      className="w-full rounded-md surface-inset px-2.5 py-1 text-[12px] font-mono-tabular text-[var(--text-primary)] outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                      className="w-full rounded-md surface-inset px-2.5 py-1 text-[12px] font-mono-tabular text-[var(--text-primary)]"
                     />
                   </div>
                 )}
@@ -593,6 +712,117 @@ export function ClickerView({
           </div>
         </Panel>
       </div>
+
+      {/* Collapsible Inline Click Test Pad */}
+      <Panel>
+        <div className="flex items-center justify-between gap-4 px-4 py-3">
+          <button
+            type="button"
+            onClick={() => setTestPadOpen((open) => !open)}
+            aria-expanded={testPadOpen}
+            className="flex items-center gap-2 text-left cursor-pointer group"
+          >
+            <Icon
+              name={testPadOpen ? 'chevron-down' : 'chevron-right'}
+              size={14}
+              className="text-[var(--text-muted)] group-hover:text-[var(--text-primary)]"
+            />
+            <div>
+              <div className="text-[13px] font-semibold tracking-tight text-[var(--text-primary)]">
+                Click Test Pad
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                Verify real delivered CPS and interval jitter safely inside NanoClick Go
+              </div>
+            </div>
+          </button>
+
+          <div className="flex items-center gap-3 shrink-0">
+            {padMetrics.totalClicks > 0 && (
+              <span className="text-[11.5px] font-mono-tabular text-[var(--text-secondary)]">
+                {padMetrics.recentCps.toFixed(1)} CPS · {padMetrics.totalClicks} clk
+              </span>
+            )}
+            {testPadOpen && (
+              <button
+                type="button"
+                onClick={resetTestPad}
+                disabled={padMetrics.totalClicks === 0}
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-strong)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer"
+              >
+                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                Clear
+              </button>
+            )}
+          </div>
+        </div>
+
+        {testPadOpen && (
+          <div className="px-4 pb-4 pt-2 hairline-t grid grid-cols-1 md:grid-cols-12 gap-3 items-stretch">
+            <div
+              role="button"
+              tabIndex={0}
+              aria-label="Click test target area"
+              onMouseDown={handlePadMouseDown}
+              onContextMenu={(e) => e.preventDefault()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  handlePadMouseDown();
+                }
+              }}
+              className={`md:col-span-7 nc-test-pad flex flex-col items-center justify-center min-h-[104px] px-4 py-3 text-center ${
+                padHit ? 'nc-test-pad--hit' : ''
+              }`}
+            >
+              <Icon name="target" size={18} className="text-[var(--accent)] mb-1.5" />
+              <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                Hover here and press <KeyBadge keys={toggleHotkey} className="mx-1" /> or click manually
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                Accepts Left, Right, and Middle clicks · Context menu suppressed
+              </div>
+            </div>
+
+            <div className="md:col-span-5 grid grid-cols-2 gap-2">
+              <div className="rounded-md surface-inset px-3 py-2">
+                <div className="text-[10.5px] uppercase tracking-wider text-[var(--text-muted)]">
+                  Measured CPS
+                </div>
+                <div className="mt-1 text-[20px] font-semibold font-mono-tabular text-[var(--text-primary)]">
+                  {padMetrics.recentCps.toFixed(1)}
+                </div>
+              </div>
+              <div className="rounded-md surface-inset px-3 py-2">
+                <div className="text-[10.5px] uppercase tracking-wider text-[var(--text-muted)]">
+                  Total Clicks
+                </div>
+                <div className="mt-1 text-[20px] font-semibold font-mono-tabular text-[var(--text-primary)]">
+                  {padMetrics.totalClicks.toLocaleString()}
+                </div>
+              </div>
+              <div className="rounded-md surface-inset px-3 py-2">
+                <div className="text-[10.5px] uppercase tracking-wider text-[var(--text-muted)]">
+                  Avg Interval
+                </div>
+                <div className="mt-0.5 text-[13px] font-semibold font-mono-tabular text-[var(--text-secondary)]">
+                  {padMetrics.avgIntervalMs !== null ? `${padMetrics.avgIntervalMs.toFixed(1)} ms` : '—'}
+                </div>
+              </div>
+              <div className="rounded-md surface-inset px-3 py-2">
+                <div className="text-[10.5px] uppercase tracking-wider text-[var(--text-muted)]">
+                  Min / Max
+                </div>
+                <div className="mt-0.5 text-[12px] font-semibold font-mono-tabular text-[var(--text-secondary)]">
+                  {padMetrics.minIntervalMs !== null && padMetrics.maxIntervalMs !== null
+                    ? `${padMetrics.minIntervalMs.toFixed(0)} / ${padMetrics.maxIntervalMs.toFixed(0)} ms`
+                    : '—'}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </Panel>
     </div>
   );
 }

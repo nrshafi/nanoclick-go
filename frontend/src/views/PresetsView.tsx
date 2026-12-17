@@ -1,20 +1,25 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
+  AppWindow,
   Check,
   Copy,
   Edit3,
   Plus,
   Sliders,
   Trash2,
-  AppWindow,
 } from 'lucide-react';
 import type { AppProfile, EngineConfig, HotkeysConfig, Preset } from '../types/nanoclick';
+import { detectHotkeyConflicts } from '../lib/uiHelpers';
 import {
+  ConfirmButton,
+  EmptyState,
   KeyCapturePill,
   Panel,
   SectionHeader,
+  StatusPill,
   ToggleSwitch,
 } from '../components/ui';
+import { RunningProcessPicker } from './RunningProcessPicker';
 
 interface PresetsViewProps {
   presets: Preset[];
@@ -47,6 +52,8 @@ export function PresetsView({
   const [newProc, setNewProc] = useState('');
   const [newTitle, setNewTitle] = useState('');
   const [newPresetId, setNewPresetId] = useState(presets[0]?.id ?? '');
+
+  const hotkeyConflicts = useMemo(() => detectHotkeyConflicts(hotkeys), [hotkeys]);
 
   const createFromCurrent = () => {
     const id = `preset_${Date.now().toString(36)}`;
@@ -121,7 +128,7 @@ export function PresetsView({
     const presetId = newPresetId || presets[0]?.id || '';
     const next: AppProfile = {
       id: `profile_${Date.now().toString(36)}`,
-      process_name: proc.endsWith('.exe') ? proc : `${proc}.exe`,
+      process_name: proc.toLowerCase().endsWith('.exe') ? proc : `${proc}.exe`,
       title_contains: newTitle.trim(),
       preset_id: presetId,
       enabled: true,
@@ -141,9 +148,9 @@ export function PresetsView({
             <button
               type="button"
               onClick={createFromCurrent}
-              className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-[12px] font-medium text-white hover:opacity-90 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-md bg-[var(--accent)] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[var(--accent-hover)] cursor-pointer"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               Save Current Config
             </button>
           }
@@ -153,6 +160,7 @@ export function PresetsView({
           {presets.map((preset, idx) => {
             const isActive = preset.name === activePresetName;
             const slotBinding = idx < 9 ? hotkeys.preset_hotkeys[idx] ?? '' : '';
+            const slotConflict = idx < 9 ? hotkeyConflicts.byField[`preset:${idx}`] : undefined;
             const isEditing = editingId === preset.id;
 
             return (
@@ -164,29 +172,39 @@ export function PresetsView({
               >
                 <div className="flex items-center gap-3 min-w-0 flex-1">
                   <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md surface-inset text-[var(--text-secondary)]">
-                    <Sliders className="h-4 w-4" />
+                    <Sliders className="h-4 w-4" aria-hidden="true" />
                   </div>
                   <div className="min-w-0 flex-1">
                     {isEditing ? (
                       <div className="flex flex-wrap items-center gap-2">
                         <input
                           type="text"
+                          aria-label="Preset name"
                           value={editName}
                           onChange={(e) => setEditName(e.target.value)}
-                          className="rounded-md surface-inset px-2 py-1 text-[12px] text-[var(--text-primary)] outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') commitEdit(preset);
+                            if (e.key === 'Escape') setEditingId(null);
+                          }}
+                          className="rounded-md surface-inset px-2 py-1 text-[12px] text-[var(--text-primary)]"
                         />
                         <input
                           type="text"
+                          aria-label="Preset description"
                           value={editDesc}
                           onChange={(e) => setEditDesc(e.target.value)}
-                          className="w-64 rounded-md surface-inset px-2 py-1 text-[12px] text-[var(--text-secondary)] outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') commitEdit(preset);
+                            if (e.key === 'Escape') setEditingId(null);
+                          }}
+                          className="w-64 rounded-md surface-inset px-2 py-1 text-[12px] text-[var(--text-secondary)]"
                         />
                         <button
                           type="button"
                           onClick={() => commitEdit(preset)}
-                          className="inline-flex items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1 text-[11.5px] font-medium text-white cursor-pointer"
+                          className="inline-flex items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[var(--accent-hover)] cursor-pointer"
                         >
-                          <Check className="h-3.5 w-3.5" />
+                          <Check className="h-3.5 w-3.5" aria-hidden="true" />
                           Save
                         </button>
                       </div>
@@ -201,11 +219,7 @@ export function PresetsView({
                               Slot {idx + 1}
                             </span>
                           )}
-                          {isActive && (
-                            <span className="text-[10.5px] font-medium text-[var(--accent)]">
-                              Active
-                            </span>
-                          )}
+                          {isActive && <StatusPill tone="accent" label="Active" size="sm" />}
                         </div>
                         <div className="text-[11.5px] font-mono-tabular text-[var(--text-muted)] truncate mt-0.5">
                           {preset.description ||
@@ -216,10 +230,12 @@ export function PresetsView({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {idx < 9 && (
                     <KeyCapturePill
+                      ariaLabel={`Preset slot ${idx + 1} hotkey`}
                       value={slotBinding}
+                      conflict={slotConflict}
                       onChange={(binding) => setPresetHotkey(idx, binding)}
                       placeholder={`Slot ${idx + 1}`}
                     />
@@ -235,26 +251,28 @@ export function PresetsView({
                     type="button"
                     onClick={() => startEdit(preset)}
                     title="Edit preset"
+                    aria-label={`Edit ${preset.name}`}
                     className="p-1.5 rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                   >
-                    <Edit3 className="h-3.5 w-3.5" />
+                    <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
                     onClick={() => duplicatePreset(preset)}
                     title="Duplicate preset"
+                    aria-label={`Duplicate ${preset.name}`}
                     className="p-1.5 rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
                   >
-                    <Copy className="h-3.5 w-3.5" />
+                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeletePreset(preset.id)}
-                    title="Delete preset"
-                    className="p-1.5 rounded-md text-[var(--text-muted)] hover:bg-[var(--semantic-danger-muted)] hover:text-[var(--semantic-danger)] cursor-pointer"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  <ConfirmButton
+                    label="Delete"
+                    confirmLabel="Confirm"
+                    size="sm"
+                    variant="danger"
+                    ariaLabel={`Delete ${preset.name}`}
+                    onConfirm={() => onDeletePreset(preset.id)}
+                  />
                 </div>
               </div>
             );
@@ -267,27 +285,38 @@ export function PresetsView({
         <SectionHeader
           title="Application Profiles"
           subtitle="Automatically switch presets when a target .exe window gains foreground focus"
+          action={
+            <RunningProcessPicker
+              buttonLabel="Pick Running App"
+              onSelect={(proc) => setNewProc(proc)}
+            />
+          }
         />
         <div className="p-4 space-y-3">
           <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
             <input
               type="text"
+              aria-label="Target process executable"
               placeholder="Process (e.g. javaw.exe)"
               value={newProc}
               onChange={(e) => setNewProc(e.target.value)}
-              className="rounded-md surface-inset px-2.5 py-1.5 text-[12px] font-mono-tabular text-[var(--text-primary)] outline-none focus:ring-1 focus:ring-[var(--accent)]"
+              onKeyDown={(e) => e.key === 'Enter' && addAppProfile()}
+              className="rounded-md surface-inset px-2.5 py-1.5 text-[12px] font-mono-tabular text-[var(--text-primary)]"
             />
             <input
               type="text"
+              aria-label="Window title filter"
               placeholder="Window title filter (optional)"
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
-              className="rounded-md surface-inset px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none focus:ring-1 focus:ring-[var(--accent)]"
+              onKeyDown={(e) => e.key === 'Enter' && addAppProfile()}
+              className="rounded-md surface-inset px-2.5 py-1.5 text-[12px] text-[var(--text-primary)]"
             />
             <select
+              aria-label="Target preset"
               value={newPresetId || presets[0]?.id || ''}
               onChange={(e) => setNewPresetId(e.target.value)}
-              className="rounded-md surface-inset px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none focus:ring-1 focus:ring-[var(--accent)]"
+              className="rounded-md surface-inset px-2.5 py-1.5 text-[12px] text-[var(--text-primary)]"
             >
               {presets.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -298,20 +327,24 @@ export function PresetsView({
             <button
               type="button"
               onClick={addAppProfile}
-              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[12px] font-medium hover:bg-[var(--bg-hover)] cursor-pointer"
+              disabled={!newProc.trim()}
+              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[12px] font-medium hover:bg-[var(--bg-hover)] disabled:opacity-45 cursor-pointer"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               Add Profile Rule
             </button>
           </div>
 
-          <div className="divide-y divide-[var(--border-subtle)] rounded-md hairline-all overflow-hidden">
-            {appProfiles.length === 0 ? (
-              <div className="p-4 text-center text-[12px] text-[var(--text-muted)]">
-                No auto-switch profiles configured.
-              </div>
-            ) : (
-              appProfiles.map((profile) => {
+          {appProfiles.length === 0 ? (
+            <EmptyState
+              compact
+              icon={<AppWindow className="h-5 w-5" aria-hidden="true" />}
+              title="No auto-switch profiles configured"
+              description="Pick a running application above to automatically switch presets when that window is focused."
+            />
+          ) : (
+            <div className="divide-y divide-[var(--border-subtle)] rounded-md hairline-all overflow-hidden">
+              {appProfiles.map((profile) => {
                 const targetPreset = presets.find((p) => p.id === profile.preset_id);
                 return (
                   <div
@@ -319,7 +352,7 @@ export function PresetsView({
                     className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-[var(--bg-elevated)]"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <AppWindow className="h-4 w-4 text-[var(--text-muted)] shrink-0" />
+                      <AppWindow className="h-4 w-4 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <span className="text-[12.5px] font-mono-tabular font-medium">
@@ -342,6 +375,7 @@ export function PresetsView({
 
                     <div className="flex items-center gap-3">
                       <ToggleSwitch
+                        ariaLabel={`Toggle profile for ${profile.process_name}`}
                         checked={profile.enabled}
                         onChange={(enabled) =>
                           onUpdateAppProfiles(
@@ -351,19 +385,20 @@ export function PresetsView({
                       />
                       <button
                         type="button"
+                        aria-label={`Remove profile for ${profile.process_name}`}
                         onClick={() =>
                           onUpdateAppProfiles(appProfiles.filter((p) => p.id !== profile.id))
                         }
-                        className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--semantic-danger)] hover:bg-[var(--semantic-danger-muted)] cursor-pointer"
+                        className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--semantic-danger-text)] hover:bg-[var(--semantic-danger-muted)] cursor-pointer"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                     </div>
                   </div>
                 );
-              })
-            )}
-          </div>
+              })}
+            </div>
+          )}
         </div>
       </Panel>
     </div>
